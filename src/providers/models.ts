@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rename, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -227,6 +227,39 @@ async function claudeCodeCatalog(configDir: string): Promise<ProviderModel[]> {
     if (models.length && (!best || fetchedAt > best.fetchedAt)) best = { fetchedAt, models };
   }
   return best?.models ?? [];
+}
+
+const CLAUDE_CATALOG_FILE = /-ccd?\.json$/;
+
+/**
+ * Makes Claude Code fetch its model picker again. It keeps the picker in a cache it only refreshes when
+ * stale and has no command for it, so the account's cache files are set aside and a bare `/model` (no
+ * model request, a few seconds) starts a session that writes a fresh one. Files it writes again replace the
+ * old ones; if it writes none, because the CLI is missing, signed out or offline, they all go back, so a
+ * failed renewal loses nothing.
+ */
+export async function renewClaudeCodeCatalog(options: Pick<ModelListOptions, "runner" | "signal" | "claudeConfigDir"> = {}): Promise<void> {
+  const configDir = options.claudeConfigDir ?? process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude");
+  const directory = join(configDir, "cache", "model-catalog");
+  const signal = AbortSignal.any([options.signal ?? new AbortController().signal, AbortSignal.timeout(45_000)]);
+  const current = async () => (await readdir(directory).catch(() => [])).filter(name => CLAUDE_CATALOG_FILE.test(name) && !name.startsWith("published-"));
+  const aside = [];
+  for (const name of await current()) { await rename(join(directory, name), join(directory, `${name}.renewing`)); aside.push(name); }
+  let renewed = false;
+  try {
+    // The CLI skips the fetch when telemetry or non-essential traffic is off, which subscriptionEnvironment sets for runs.
+    const { DISABLE_TELEMETRY: _telemetry, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: _traffic, ...env } = subscriptionEnvironment();
+    await inTempDirectory(cwd => (options.runner ?? runCli)({ command: "claude", args: ["-p", "/model"], cwd, env, signal, timeoutMs: 40_000 })).catch(() => undefined);
+    renewed = (await current()).length > 0;
+  } finally {
+    // A file the CLI wrote again is replaced; any other (another account's, or nothing written) goes back.
+    const written = new Set(await current());
+    for (const name of aside) {
+      if (written.has(name)) await rm(join(directory, `${name}.renewing`), { force: true });
+      else await rename(join(directory, `${name}.renewing`), join(directory, name)).catch(() => {});
+    }
+  }
+  if (!renewed) throw new Error("Claude Code did not renew its model list. Check that it is installed, signed in and online; the earlier list is kept.");
 }
 
 /**

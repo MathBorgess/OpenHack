@@ -58,6 +58,7 @@ function fixtureWorkspace() {
     removeCredential: async () => { changes++; return settings; },
     refreshProviders: async () => settings.providers,
     listModels: async () => [{ id: "fixture-model", label: "Fixture model" }],
+    renewClaudeCodeModels: async () => [{ id: "claude-fixture", label: "Fixture Claude" }],
     listScans: async () => [report],
     getScan: async id => { if (id !== report.id) throw new Error(`Scan ${id} not found.`); return report; },
     listFindings: async () => [finding],
@@ -119,6 +120,17 @@ describe("local dashboard API", () => {
     expect(broken.status).toBe(500);
     expect((await broken.json()).error).toContain("folder chooser could not be opened");
     expect(calls).toBe(4);
+  });
+
+  test("Claude Code's model list can be renewed, by POST with an empty body and the dashboard's header only", async () => {
+    const app = await setup();
+    const url = `${app.url}/api/providers/claude-code/models/renew`;
+    const renewed = await fetch(url, { method: "POST", headers: mutationHeaders, body: "{}" });
+    expect(renewed.status).toBe(200);
+    expect(await renewed.json()).toEqual({ models: [{ id: "claude-fixture", label: "Fixture Claude" }] });
+    expect((await fetch(url)).status).toBe(405);
+    expect((await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).status).toBe(403);
+    expect((await fetch(url, { method: "POST", headers: mutationHeaders, body: JSON.stringify({ x: 1 }) })).status).toBe(400);
   });
 
   test("native folder chooser route enforces method, request checks, empty body, and one dialog at a time", async () => {

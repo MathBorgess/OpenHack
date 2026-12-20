@@ -1,8 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { listProviderModels, morphPrices } from "../../src/providers/models";
+import { listProviderModels, morphPrices, renewClaudeCodeCatalog } from "../../src/providers/models";
 import type { CliRequest } from "../../src/providers/cli-process";
 import { LocalWorkspace } from "../../src/core/workspace";
 
@@ -164,4 +164,43 @@ test("Morph models missing from the catalog are priced as the model they extend"
   expect(morphPrices(catalog, "morph-kimik3-fast-abliterated")).toEqual(fast);
   expect(morphPrices(catalog, "morph-v3-fast")).toBeUndefined();
   expect(morphPrices(catalog, "kimi-latest")).toBeUndefined();
+});
+
+async function claudeConfig(files: Record<string, string[]>) {
+  const config = await mkdtemp(join(tmpdir(), "openhack-claude-config-"));
+  directories.push(config);
+  const catalog = join(config, "cache", "model-catalog");
+  await mkdir(catalog, { recursive: true });
+  for (const [name, ids] of Object.entries(files)) await writeFile(join(catalog, name), JSON.stringify({ fetchedAt: 1, catalog: { config: { models: ids.map(id => ({ id, name: id })) } } }));
+  return { config, catalog };
+}
+
+test("renewing Claude Code's model list replaces the account's cache with the one the CLI writes, and keeps other accounts' files", async () => {
+  const { config, catalog } = await claudeConfig({ "org-account-ccd.json": ["claude-old"], "other-org-ccd.json": ["claude-other"] });
+  const calls: { args: string[]; env: NodeJS.ProcessEnv }[] = [];
+  const runner = async (request: CliRequest) => {
+    calls.push({ args: request.args, env: request.env });
+    // The CLI writes its picker again, for this account only.
+    await writeFile(join(catalog, "org-account-ccd.json"), JSON.stringify({ fetchedAt: 9, catalog: { config: { models: [{ id: "claude-opus-4-8", name: "Opus 4.8" }, { id: "claude-opus-5-5", name: "Opus 5.5" }] } } }));
+    return { exitCode: 0, stdout: "Current model: Opus", stderr: "" };
+  };
+  await renewClaudeCodeCatalog({ runner, claudeConfigDir: config });
+  expect(calls[0]!.args).toEqual(["-p", "/model"]);
+  // Telemetry-off flags make the CLI skip the fetch, so they are not passed.
+  expect(calls[0]!.env.DISABLE_TELEMETRY).toBeUndefined();
+  expect(calls[0]!.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC).toBeUndefined();
+  expect((await listProviderModels("claude-code", { runner, claudeConfigDir: config })).map(model => model.id)).toEqual(["claude-opus-4-8", "claude-opus-5-5"]);
+  expect((await readdir(catalog)).sort()).toEqual(["org-account-ccd.json", "other-org-ccd.json"]);
+  expect(await readFile(join(catalog, "other-org-ccd.json"), "utf8")).toContain("claude-other");
+});
+
+test("when Claude Code writes no new list, renewing fails and the earlier list is kept", async () => {
+  const { config, catalog } = await claudeConfig({ "org-account-ccd.json": ["claude-old"] });
+  const runner = async () => ({ exitCode: 1, stdout: "", stderr: "Not logged in" });
+  await expect(renewClaudeCodeCatalog({ runner, claudeConfigDir: config })).rejects.toThrow("earlier list is kept");
+  expect(await readdir(catalog)).toEqual(["org-account-ccd.json"]);
+  expect(await readFile(join(catalog, "org-account-ccd.json"), "utf8")).toContain("claude-old");
+  const missing = async () => { throw new Error("spawn claude ENOENT"); };
+  await expect(renewClaudeCodeCatalog({ runner: missing, claudeConfigDir: config })).rejects.toThrow("earlier list is kept");
+  expect(await readdir(catalog)).toEqual(["org-account-ccd.json"]);
 });

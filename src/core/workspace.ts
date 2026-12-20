@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import { z } from "zod";
 import { reasoningEfforts, type AgentClient } from "../harnesses/code-scanning/openai";
 import { createClient, defaultModel, openAiAccessProgram, providerStatuses, requireProvider } from "../providers";
-import { KeyRejectedError, checkEndpointKey, listProviderModels, morphCatalog, morphPrices } from "../providers/models";
+import { KeyRejectedError, checkEndpointKey, listProviderModels, morphCatalog, morphPrices, renewClaudeCodeCatalog } from "../providers/models";
 import { LEGACY_CUSTOM_ID, MORPH_BASE_URL, customEndpointSchema, customKeyName, providerLabel, customRef, customRefId, isCustomRef } from "../shared/providers";
 import type { CustomEndpoint, ProviderModel, ProviderRef } from "../shared/providers";
 import { initializeExecution, newReport, scan, ScanControl, type ScanLimits } from "../harnesses/code-scanning/scanner";
@@ -33,6 +33,8 @@ export interface WorkspaceOptions {
   clientFactory?: (settings: Settings, credentials: ApiCredentials) => AgentClient;
   /** Lists a provider's models; tests pass a fake so they never reach a provider. */
   listModels?: typeof listProviderModels;
+  /** Makes Claude Code fetch its model picker again; tests pass a fake so they never run the CLI. */
+  renewClaudeCode?: typeof renewClaudeCodeCatalog;
   /** Checks an endpoint key directly where its model list is public (OpenRouter). Off when listModels is faked. */
   checkEndpointKey?: typeof checkEndpointKey;
   /** Overrides for the pentest harness (tests use a fake harness). */
@@ -69,6 +71,7 @@ export class LocalWorkspace {
     this.clientFactory = options.clientFactory ?? createClient;
     this.checkProvider = !options.clientFactory;
     this.modelLister = options.listModels ?? listProviderModels;
+    this.claudeCodeRenewer = options.renewClaudeCode ?? renewClaudeCodeCatalog;
     this.checkEndpointKey = options.checkEndpointKey ?? (options.listModels ? undefined : checkEndpointKey);
     if (options.account || accountEnabled()) this.account = new OpenHackAccount({ home: this.home, ...options.account });
     const account = this.account;
@@ -142,6 +145,12 @@ export class LocalWorkspace {
     if (!this.checkProvider) return isCustomRef(provider) ? "" : defaultModel(provider);
     const listed = await this.listModels(provider, false, settings).catch(() => []);
     return listed[0]?.id ?? (isCustomRef(provider) ? "" : defaultModel(provider));
+  }
+  private claudeCodeRenewer: typeof renewClaudeCodeCatalog;
+  /** Claude Code's models, after making it fetch its model picker again (the CLI keeps its own cache). */
+  async renewClaudeCodeModels(): Promise<ProviderModel[]> {
+    await this.claudeCodeRenewer();
+    return this.listModels("claude-code", true);
   }
   private modelCache = new Map<ProviderRef, {expires: number; pending: Promise<ProviderModel[]>}>();
   /** Live model list for a provider (API, or the signed-in CLI), cached for five minutes. */

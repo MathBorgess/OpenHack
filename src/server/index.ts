@@ -23,7 +23,7 @@ import type { Updater } from "../core/updates";
 export type DashboardWorkspace = Pick<LocalWorkspace,
   "getSettings" | "updateSettings" | "listScans" | "getScan" | "listFindings" | "listScanFindings" |
   "getFinding" | "updateFinding" | "startScan" | "resumeScan" | "cancelScan" |
-  "configureCredential" | "removeCredential" | "refreshProviders" | "listModels" |
+  "configureCredential" | "removeCredential" | "refreshProviders" | "listModels" | "renewClaudeCodeModels" |
   "listChats" | "getChat" | "createChat" | "sendChatMessage" | "decideChatAction" | "stopChat" | "deleteChat"
 > & { pentests?: DashboardPentests; verifyCredential?: LocalWorkspace["verifyCredential"]; account?: DashboardAccount };
 
@@ -375,6 +375,12 @@ export function startDashboard(options: DashboardOptions): Bun.Server<void> {
           const provider = modelsRoute[1] as ProviderRef;
           try { return json({ models: await workspace.listModels(provider, url.searchParams.get("refresh") === "1") }); }
           catch (failure) { throw new HttpError(502, failure instanceof Error ? failure.message : "The provider could not list its models."); }
+        }
+        if (path === "/api/providers/claude-code/models/renew") {
+          if (method !== "POST") throw new HttpError(405, "Method not allowed.");
+          if (!emptyBodySchema.safeParse(await body(request)).success) throw new HttpError(400, "Renewing the model list expects an empty JSON object.");
+          try { return json({ models: await workspace.renewClaudeCodeModels() }); }
+          catch (failure) { throw new HttpError(502, failure instanceof Error ? failure.message : "Claude Code could not renew its models."); }
         }
         const credentialRoute = path.match(/^\/api\/providers\/(openai|anthropic|morph|custom:[a-f0-9-]{36})\/credentials$/);
         if (credentialRoute) {
