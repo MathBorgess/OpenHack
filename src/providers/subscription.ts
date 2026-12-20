@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { AgentClient, AgentOptions, ReasoningEffort } from "../harnesses/code-scanning/openai";
 import { systemPrompt } from "../harnesses/code-scanning/prompts";
 import { scanTools, scanToolSet } from "../harnesses/code-scanning/tools";
+import { classifyCliFailure } from "./cli-failure";
 import { createEnvelopeSchema, inspectEvent, parseAnswer, parseToolArguments, createClaudeProtocolMonitor, ClaudeSourceRequest, ClaudeSourceCorrection, type Envelope } from "./cli-protocol";
 import { anthropicOutputSchema } from "./anthropic";
 import { runCli, subscriptionEnvironment, type CliRunner } from "./cli-process";
@@ -115,12 +116,20 @@ abstract class SubscriptionClient implements AgentClient {
         if (Buffer.byteLength(prompt) > 8 * 1024 * 1024) throw new Error("Subscription scan context exceeded its limit; this pass is incomplete.");
         let envelope: Envelope<T>;
         try {
-          const onStdoutLine = this.provider === "claude" ? createClaudeProtocolMonitor(toolSet) : (line: string) => inspectEvent(this.provider, line);
-          const result = await this.runner({command: this.provider, args: this.args(schemaFile, schema, instructionsFile, readiness, instructions), cwd: directory, input: prompt, env: subscriptionEnvironment(), signal: options.signal, timeoutMs: this.options.timeoutMs, onStdoutLine});
+          const checkLine = this.provider === "claude" ? createClaudeProtocolMonitor(toolSet) : (line: string) => inspectEvent(this.provider, line);
+          // What the CLI printed before a generic failure says why it failed (a usage limit, a busy service).
+          const seen: string[] = [];
+          const onStdoutLine = (line: string) => { if (seen.length < 400) seen.push(line.slice(0, 8192)); checkLine(line); };
+          const explain = (error: unknown, stderr = ""): unknown => {
+            if (!(error instanceof Error) || !/could not complete this request|exited before completing/.test(error.message)) return error;
+            return classifyCliFailure(this.provider === "codex" ? "codex" : "claude", seen, stderr) ?? error;
+          };
+          const result = await this.runner({command: this.provider, args: this.args(schemaFile, schema, instructionsFile, readiness, instructions), cwd: directory, input: prompt, env: subscriptionEnvironment(), signal: options.signal, timeoutMs: this.options.timeoutMs, onStdoutLine}).catch((error: unknown) => { throw explain(error); });
           if (result.exitCode !== 0 && /unexpected argument|unrecognized option|unknown (?:option|feature)|invalid value.*(?:flag|argument)/i.test(result.stderr)) throw new Error(`Update the official ${this.provider === "codex" ? "Codex" : "Claude Code"} CLI: required scanner isolation flags are unsupported.`);
-          if (result.exitCode !== 0) throw new Error(`${this.provider === "codex" ? "Codex" : "Claude Code"} exited before completing the request. Check subscription access and model availability.`);
+          if (result.exitCode !== 0) throw explain(new Error(`${this.provider === "codex" ? "Codex" : "Claude Code"} exited before completing the request. Check subscription access and model availability.`), result.stderr);
           options.signal.throwIfAborted();
-          envelope = parseAnswer(this.provider, result.stdout, options.schema, options.onUsage, toolSet).envelope;
+          try { envelope = parseAnswer(this.provider, result.stdout, options.schema, options.onUsage, toolSet).envelope; }
+          catch (error) { seen.push(...result.stdout.split(/\r?\n/).slice(-400)); throw explain(error, result.stderr); }
         } catch (error) {
           options.signal.throwIfAborted();
           if (this.provider !== "claude" || !(error instanceof ClaudeSourceRequest || error instanceof ClaudeSourceCorrection)) throw error;

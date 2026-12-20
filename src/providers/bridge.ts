@@ -1,3 +1,4 @@
+import { SubscriptionFailure, SubscriptionLimitError } from "./cli-failure";
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { AgentClient, ReasoningEffort } from "../harnesses/code-scanning/openai";
@@ -178,8 +179,8 @@ export class Bridge {
     });
   }
 
-  private fail(status: number, message: string, code?: string): Response {
-    return Response.json({ error: { message, type: status >= 500 ? "server_error" : "invalid_request_error", ...(code ? { code } : {}) } }, { status });
+  private fail(status: number, message: string, code?: string, extra: Record<string, unknown> = {}): Response {
+    return Response.json({ error: { message, type: status >= 500 ? "server_error" : "invalid_request_error", ...(code ? { code } : {}), ...extra } }, { status });
   }
 
   private async handle(request: Request): Promise<Response> {
@@ -196,6 +197,9 @@ export class Bridge {
       return await this.complete(parsed.data, target, request.signal);
     } catch (error) {
       if (error instanceof BridgeError) return this.fail(error.status, error.message, error.code);
+      // The reason the CLI gave, in a fixed vocabulary: the engine waits out a usage limit and stops on a signed-out login.
+      if (error instanceof SubscriptionLimitError) return this.fail(429, error.message, "usage_limit_reached", { ...(error.resetsAt ? { reset_at: error.resetsAt } : {}), ...(error.window ? { window: error.window } : {}) });
+      if (error instanceof SubscriptionFailure) return this.fail(error.kind === "busy" ? 503 : error.kind === "signed-out" ? 401 : 502, error.message, error.kind === "signed-out" ? "subscription_signed_out" : undefined);
       return this.fail(502, error instanceof Error ? error.message : "The subscription could not answer.");
     }
   }

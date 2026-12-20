@@ -35,6 +35,7 @@ A pentest can run on a Codex or Claude Code subscription through `src/providers/
 - It serves only `POST /v1/chat/completions`, on a port of its own: never route the dashboard API through it, and never serve the dashboard's routes from it.
 - Each pentest run gets its own random key (`open()` / `close()`), valid only while that run lives. The subscription's login, tokens and CLI files never go to the engine, a container or a prompt; the container holds only the run's key.
 - The CLI never runs the engine's tools: they come back as `tool_calls` and run in the engine's sandbox, behind every pentest safeguard below. Do not give the CLI native tools, a shell, files or the network.
+- A CLI turn that fails is classified from what the CLI printed (`src/providers/cli-failure.ts`; only a fixed vocabulary and numbers leave it, never the CLI's text). A usage limit is a 429 `usage_limit_reached` with `reset_at`; the engine (`engine/src/ph4/quota.py`) then holds the whole run until that time, sends no traffic meanwhile, and does not count the wait against the run's time limit. A reset that is unknown or more than six hours away ends the run as paused, and Resume (behind the consent dialog, as always) continues it. Nothing here starts or resumes a run by itself.
 - A model that declines the test is answered with the `cyber_policy` code so the run stops as "Refused by the model" and tells the user to choose an older model.
 
 ## Pentest safeguards

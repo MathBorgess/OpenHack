@@ -99,6 +99,8 @@ A subscription has no HTTP API, so while a pentest runs on one, OpenHack answers
 
 Claude Code's model list shows every version the CLI offers for your account (Opus 4.8, Sonnet 4.6 and so on). The CLI refreshes that list on its own schedule; **Settings · Provider · Claude Code · Update model list** makes it fetch the list again.
 
+When a Codex or Claude Code usage limit is reached, the run does not fail: it waits until the limit resets (the run page counts down), sends nothing to the target meanwhile, and does not spend its time limit on the wait. If the reset is unknown or more than six hours away, the run is paused and **Resume** continues it after the reset. Keep OpenHack open while it waits.
+
 If OpenAI has approved your account for its cyber access program (Daybreak), choose it under **Settings · Provider · Cyber access**. Codex then runs with `--cyber-access-program`, and the OpenAI API gets the same program (`access_programs.cyber`) on each request, in scans, the assistant and pentests alike. Left on "OpenAI default", nothing is requested. OpenAI decides what the account may do: asking for a program the account lacks is refused, not granted. `OPENHACK_OPENAI_CYBER_PROGRAM` still overrides the setting for the OpenAI API.
 
 For existing subscriptions:

@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
 import type { AgentClient, AgentOptions } from "../../src/harnesses/code-scanning/openai";
+import { SubscriptionFailure, SubscriptionLimitError } from "../../src/providers/cli-failure";
 import { Bridge, conversation, looksRefused, toolSetFromRequest, type BridgeSession, type BridgeTarget } from "../../src/providers/bridge";
 
 const target: BridgeTarget = { provider: "codex", model: "gpt-test" };
@@ -117,6 +118,35 @@ test("a CLI failure is a retryable server error with the CLI's own message", asy
   const reply = await ask(session, first);
   expect(reply.status).toBe(502);
   expect((await reply.json() as { error: { message: string } }).error.message).toContain("Codex exited");
+  session.close();
+});
+
+test("a usage limit is a 429 with its reset time, so the engine waits for it instead of retrying", async () => {
+  const resetsAt = Math.floor(Date.now() / 1000) + 3600;
+  const { bridge } = fake(() => { throw new SubscriptionLimitError("Claude Code", resetsAt, "five_hour"); });
+  opened.push(bridge);
+  const session = bridge.open(target);
+  const reply = await ask(session, first);
+  expect(reply.status).toBe(429);
+  const body = await reply.json() as { error: { code: string; reset_at: number; window: string } };
+  expect(body.error).toMatchObject({ code: "usage_limit_reached", reset_at: resetsAt, window: "five_hour" });
+  session.close();
+});
+
+test("a usage limit with no reset time carries no reset_at, a busy service is 503 and a signed-out login is 401", async () => {
+  let next: Error = new SubscriptionLimitError("Codex");
+  const { bridge } = fake(() => { throw next; });
+  opened.push(bridge);
+  const session = bridge.open(target);
+  const unknown = await ask(session, first);
+  expect(unknown.status).toBe(429);
+  expect((await unknown.json() as { error: Record<string, unknown> }).error.reset_at).toBeUndefined();
+  next = new SubscriptionFailure("Claude Code says the service is busy.", "busy");
+  expect((await ask(session, first)).status).toBe(503);
+  next = new SubscriptionFailure("Claude Code is not signed in.", "signed-out");
+  const signedOut = await ask(session, first);
+  expect(signedOut.status).toBe(401);
+  expect((await signedOut.json() as { error: { code: string } }).error.code).toBe("subscription_signed_out");
   session.close();
 });
 
