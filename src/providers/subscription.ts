@@ -139,6 +139,15 @@ abstract class SubscriptionClient implements AgentClient {
           envelope = {toolCalls: error.calls, result: null};
         }
         transcript.push({role: "assistant", response: envelope.toolCalls.length ? {kind: "tools", toolCalls: envelope.toolCalls} : {kind: "result", result: envelope.result}});
+        if (envelope.toolCalls.length && options.handOffTools) {
+          if (!allowTools) throw new Error("Subscription agent returned an unavailable source-tool request.");
+          let calls: { name: string; args: Record<string, unknown> }[];
+          try { calls = envelope.toolCalls.map(call => ({name: call.name, args: parseToolArguments(call, toolSet)})); }
+          catch { throw new Error("Subscription agent requested invalid tool arguments."); }
+          options.handOffTools(calls);
+          options.onFinish?.("completed");
+          return undefined as T;
+        }
         if (envelope.toolCalls.length) {
           if (!allowTools) throw new Error("Subscription agent returned an unavailable source-tool request.");
           if (step === options.steps) { options.onFinish?.("tool_limit"); throw new Error("Subscription agent exceeded its source-tool budget."); }

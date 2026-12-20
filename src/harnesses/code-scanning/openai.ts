@@ -22,6 +22,12 @@ export interface AgentOptions<T> {
    */
   textResult?: (text: string) => unknown;
   onTool: (name: string, args: Record<string, unknown>) => unknown;
+  /**
+   * Hands the next turn's tool requests (arguments already checked against the tool set) back to the
+   * caller instead of running them, and ends the call there. Only the subscription (CLI) clients honour
+   * it: it is how the pentest bridge answers one chat turn at a time.
+   */
+  handOffTools?: (calls: { name: string; args: Record<string, unknown> }[]) => void;
   onUsage: (input: number, output: number, cached?: number) => void;
   onEvent: (message: string) => void;
   beforeRequest?: () => Promise<void>;

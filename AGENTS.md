@@ -28,6 +28,15 @@ OpenHack must stay fully usable with no account: scanning, pentesting, findings 
 - **Install and update event** (`src/core/telemetry.ts`). The only telemetry: one event on install and one per update, carrying the version, the previous version, the operating system, the processor type and a random per-install ID. Never add another event or another property, and never send paths, targets, providers, models, findings or usage. It is documented in the README and in `openhack --help`, and is off with `telemetry` set to false, `OPENHACK_TELEMETRY=0`, `DO_NOT_TRACK`, in CI and in source checkouts, and a failure never blocks anything. It goes to OpenHack's own collector, which stores the event and its arrival time and no address; the collector and its dashboard are private and are not part of this repository, and no credential for either belongs here.
 - Tests use a fake app (`tests/account.test.ts`) and a fake mailbox (`engine/tests/test_mailbox.py`); automated tests must not call the OpenHack app, GitHub or the analytics host.
 
+## Subscription bridge
+
+A pentest can run on a Codex or Claude Code subscription through `src/providers/bridge.ts`: a Chat Completions server on its own loopback port that answers each engine request with one isolated CLI turn (the same `CodexClient` and `ClaudeCodeClient` isolation scans use). Keep it this narrow.
+
+- It serves only `POST /v1/chat/completions`, on a port of its own: never route the dashboard API through it, and never serve the dashboard's routes from it.
+- Each pentest run gets its own random key (`open()` / `close()`), valid only while that run lives. The subscription's login, tokens and CLI files never go to the engine, a container or a prompt; the container holds only the run's key.
+- The CLI never runs the engine's tools: they come back as `tool_calls` and run in the engine's sandbox, behind every pentest safeguard below. Do not give the CLI native tools, a shell, files or the network.
+- A model that declines the test is answered with the `cyber_policy` code so the run stops as "Refused by the model" and tells the user to choose an older model.
+
 ## Pentest safeguards
 
 These exist so a pentest is only run with permission and so a target's owner can recognise and block it. Do not remove, weaken, bypass or make optional any of them, and do not add a setting, flag, environment variable or code path that turns one off. A change that touches one must keep it at least as strict. If a task seems to need one relaxed, stop and ask the maintainers.

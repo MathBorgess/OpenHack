@@ -16,6 +16,7 @@ import { settingsSchema, settingsPatchSchema, startScanSchema, triagePatchSchema
 import { readCredentials, effectiveCredentials, saveCredential, removeCredential as deleteSavedCredential, type ApiCredentials, type CredentialProvider } from "./credentials";
 import { LocalChats } from "./chats";
 import { LocalPentests, type PentestModel, type PentestsOptions } from "../harnesses/pentest/pentests";
+import { Bridge } from "../providers/bridge";
 import { OpenHackAccount, type AccountOptions } from "./account";
 
 /** Sign-in with OpenHack and its pentest mailbox stay hidden until OPENHACK_ACCOUNT=1: the hosted side is not live yet. */
@@ -57,6 +58,8 @@ export class LocalWorkspace {
   private readonly chats: LocalChats;
   /** Pentests run the Python pentest harness; they use the OpenAI API key and OpenAI model from settings. */
   readonly pentests: LocalPentests;
+  /** Answers a pentest's model requests with a Codex or Claude Code subscription; open only while such a run goes. */
+  private readonly bridge: Bridge;
   /** The optional OpenHack sign-in; it only unlocks hosted extras such as pentest inbox addresses. */
   /** The optional OpenHack account: off unless OPENHACK_ACCOUNT=1 (its hosted mailbox is not live yet). */
   readonly account?: OpenHackAccount;
@@ -69,9 +72,11 @@ export class LocalWorkspace {
     this.checkEndpointKey = options.checkEndpointKey ?? (options.listModels ? undefined : checkEndpointKey);
     if (options.account || accountEnabled()) this.account = new OpenHackAccount({ home: this.home, ...options.account });
     const account = this.account;
+    this.bridge = new Bridge();
     this.pentests = new LocalPentests({
       home: this.home,
       model: choice => this.pentestModel(choice),
+      bridge: this.bridge,
       ...(account ? { mailbox: (count: number, label: string) => account.requestMailbox(count, label) } : {}),
       defaults: async () => (await this.getConfiguration()).pentestDefaults,
       ...options.pentests,
@@ -162,22 +167,22 @@ export class LocalWorkspace {
     const endpoints = settings.customEndpoints ?? [];
     const statuses = await providerStatuses(false, saved, endpoints);
     const ready = (ref: ProviderRef) => !!statuses.find(status => status.id === ref)?.ready;
-    // Providers that can run pentests: OpenAI, Morph, and every custom endpoint.
-    const canPentest = (ref: ProviderRef) => ref === "openai" || ref === "morph" || isCustomRef(ref);
-    const candidates: ProviderRef[] = ["openai", "morph", ...endpoints.map(e => customRef(e.id))];
+    // Providers that can run pentests: OpenAI, Morph, every custom endpoint, and (through the bridge) Codex and Claude Code.
+    const canPentest = (ref: ProviderRef) => ref === "openai" || ref === "morph" || ref === "codex" || ref === "claude-code" || isCustomRef(ref);
+    const candidates: ProviderRef[] = ["openai", "morph", ...endpoints.map(e => customRef(e.id)), "codex", "claude-code"];
     let provider: ProviderRef | undefined;
     let model: string | undefined;
     if (choice) {
       // A pentest's own model: used as chosen, never swapped for another behind the user's back.
       const ref = choice.provider as ProviderRef;
-      const name = isCustomRef(ref) ? endpoints.find(e => e.id === customRefId(ref))?.name : ref === "openai" ? "OpenAI" : ref === "morph" ? "Morph" : choice.provider;
+      const name = isCustomRef(ref) ? endpoints.find(e => e.id === customRefId(ref))?.name : ref === "openai" ? "OpenAI" : ref === "morph" ? "Morph" : ref === "codex" ? "Codex" : ref === "claude-code" ? "Claude Code" : choice.provider;
       if (!canPentest(ref) || !candidates.includes(ref)) return {ok: false, detail: `This pentest runs on ${name ?? "a provider"}, which is no longer set up. Set it up again in Settings, or start a new pentest with another model.`};
       if (!ready(ref)) return {ok: false, detail: `This pentest runs on ${name}, which is not connected. Connect it in Settings.`};
       provider = ref;
       model = choice.name;
     } else {
       provider = canPentest(settings.provider) && ready(settings.provider) ? settings.provider : candidates.find(ready);
-      if (!provider) return {ok: false, detail: "Pentests run on OpenAI, Morph or a custom OpenAI-compatible endpoint. Connect one in Settings."};
+      if (!provider) return {ok: false, detail: "Pentests run on OpenAI, Morph, a custom OpenAI-compatible endpoint, or a Codex or Claude Code subscription. Connect one in Settings."};
       model = settings.models?.[provider] ?? (provider === settings.provider ? settings.model : undefined) ?? await this.defaultModelFor(provider, settings);
     }
     if (!model) return {ok: false, detail: "Choose a model for the endpoint in Settings."};
@@ -192,6 +197,11 @@ export class LocalWorkspace {
       // Morph publishes its prices, so the spend limit applies to every Morph model.
       const prices = await morphCatalog().then(catalog => morphPrices(catalog, model)).catch(() => undefined);
       return {ok: true, label: "Morph", ref: provider, model, api: "chat_completions", baseUrl: MORPH_BASE_URL, key: credentials.morph!, ...(prices ? {prices} : {})};
+    }
+    if (provider === "codex" || provider === "claude-code") {
+      // No API key: the run reaches the signed-in CLI through the local bridge, which opens when the run starts.
+      const reasoning = provider === settings.provider && ["low", "medium", "high", "xhigh"].includes(settings.reasoning ?? "") ? settings.reasoning : undefined;
+      return {ok: true, label: provider === "codex" ? "Codex" : "Claude Code", ref: provider, model, api: "chat_completions", key: "", bridge: {provider, model, ...(reasoning ? {reasoning} : {})}};
     }
     const endpoint = endpoints.find(e => e.id === customRefId(provider))!;
     return {
@@ -487,6 +497,7 @@ export class LocalWorkspace {
     const entries = [...this.active.values()];
     for (const entry of entries) entry.abort.abort(new Error("Scanner shutting down."));
     await Promise.allSettled([...entries.map(entry => entry.done), this.chats.shutdown(), this.pentests.shutdown()]);
+    await this.bridge.stop();
     this.account?.shutdown();
   }
 }
