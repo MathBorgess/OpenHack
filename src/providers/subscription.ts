@@ -11,7 +11,7 @@ import { runCli, subscriptionEnvironment, type CliRunner } from "./cli-process";
 
 export type SubscriptionProvider = "codex" | "claude";
 export interface SubscriptionReadiness { installed: boolean; authenticated: boolean; subscription: boolean; ready: boolean; authentication?: "chatgpt" | "api-key" | "claude-subscription"; message: string }
-export interface SubscriptionOptions { runner?: CliRunner; timeoutMs?: number; signal?: AbortSignal }
+export interface SubscriptionOptions { runner?: CliRunner; timeoutMs?: number; signal?: AbortSignal; /** Codex only: ask OpenAI for its cyber access program (Daybreak) on every turn. */ cyberAccessProgram?: "daybreak_blue" | "daybreak_red" }
 const claudeIsolation = ["--safe-mode", "--restricted", "--setting-sources", "", "--settings", JSON.stringify({disableAllHooks: true, apiKeyHelper: "", forceLoginMethod: "claudeai"})];
 const codexDisabledFeatures = ["shell_tool", "unified_exec", "code_mode", "code_mode_host", "hooks", "plugins", "remote_plugin", "apps", "browser_use", "browser_use_external", "computer_use", "in_app_browser", "image_generation", "view_image", "multi_agent", "multi_agent_v2", "memories", "skill_search", "skill_mcp_dependency_install", "workspace_dependencies", "sleep_tool", "goals"];
 
@@ -49,7 +49,7 @@ abstract class SubscriptionClient implements AgentClient {
   protected abstract provider: SubscriptionProvider;
   private readonly runner: CliRunner;
   private readiness?: Promise<SubscriptionReadiness>;
-  constructor(protected model: string, protected reasoning?: ReasoningEffort, private options: SubscriptionOptions = {}) {
+  constructor(protected model: string, protected reasoning?: ReasoningEffort, protected options: SubscriptionOptions = {}) {
     if (!model.trim() || model.length > 200) throw new Error("Select a valid subscription model.");
     this.runner = options.runner ?? runCli;
   }
@@ -178,10 +178,11 @@ export class CodexClient extends SubscriptionClient {
   constructor(model: string, reasoning?: ReasoningEffort, options: SubscriptionOptions = {}) {
     super(model, reasoning, options);
     if (reasoning && !["low", "medium", "high", "xhigh"].includes(reasoning)) throw new Error("Codex reasoning must be low, medium, high, or xhigh.");
+    if (options.cyberAccessProgram && !["daybreak_blue", "daybreak_red"].includes(options.cyberAccessProgram)) throw new Error("Unknown cyber access program.");
   }
   protected provider = "codex" as const;
   protected args(schemaFile: string, _schema: string, instructionsFile: string, readiness: SubscriptionReadiness): string[] {
-    return ["--no-daemon", "exec", "--ignore-user-config", "--ignore-rules", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", ...(this.model === "default" ? [] : ["--model", this.model]), "--output-schema", schemaFile, "--json", "--color", "never",
+    return ["--no-daemon", "exec", ...(this.options.cyberAccessProgram ? ["--cyber-access-program", this.options.cyberAccessProgram] : []), "--ignore-user-config", "--ignore-rules", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", ...(this.model === "default" ? [] : ["--model", this.model]), "--output-schema", schemaFile, "--json", "--color", "never",
       ...codexDisabledFeatures.flatMap(feature => ["--disable", feature]),
       ...["model_provider=\"openai\"", ...(readiness.authentication === "chatgpt" ? ["forced_login_method=\"chatgpt\""] : []), "approval_policy=\"never\"", "web_search=\"disabled\"", "project_doc_max_bytes=0", "mcp_servers={}", "notify=[]", `model_instructions_file=${JSON.stringify(instructionsFile)}`, ...(this.reasoning ? [`model_reasoning_effort=${JSON.stringify(this.reasoning)}`] : [])].flatMap(setting => ["--config", setting]), "-"];
   }

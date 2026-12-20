@@ -101,6 +101,17 @@ describe("subscription CLI adapter", () => {
     expect(request.input).not.toContain("Available read-only source tools");
     expect(tools).toBe(0); expect(finish).toBe("completed");
   });
+  test("Codex asks for OpenAI's cyber access program only when one is chosen", async () => {
+    for (const program of [undefined, "daybreak_blue", "daybreak_red"] as const) {
+      const requests: CliRequest[] = [];
+      const client = new CodexClient("test", undefined, {runner: runner([codexOutput(envelope({summary: "Checked"}))], "codex", requests), ...(program ? {cyberAccessProgram: program} : {})});
+      await client.run(options({steps: 0, allowTools: false}));
+      const args = requests.find(item => !item.args.includes("status"))!.args;
+      if (program) expect(args.slice(args.indexOf("exec") + 1, args.indexOf("exec") + 3)).toEqual(["--cyber-access-program", program]);
+      else expect(args).not.toContain("--cyber-access-program");
+    }
+    expect(() => new CodexClient("test", undefined, {cyberAccessProgram: "daybreak_green" as never})).toThrow("Unknown cyber access program");
+  });
   test("Codex default selection defers model choice to the official CLI", async () => {
     const requests: CliRequest[] = [];
     await new CodexClient("default", undefined, {runner: runner([codexOutput(envelope({summary: "Checked"}))], "codex", requests)}).run(options());

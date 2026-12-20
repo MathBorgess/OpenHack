@@ -97,6 +97,8 @@ Source scans work with every provider above. Pentests run on OpenAI, Morph, an O
 
 A subscription has no HTTP API, so while a pentest runs on one, OpenHack answers the engine's model requests itself, on a loopback port that serves nothing else, with the signed-in `codex` or `claude` CLI, run as it is for scans (no native tools, no credentials passed on). The engine's container gets a key that is random for that run and works only there; your subscription login never leaves your machine. Cost is shown as unknown, since a subscription has no per-token price. Docker must reach the host at `host.docker.internal`, as it does on macOS with Docker Desktop, OrbStack and Colima; on Linux, use an API provider. A model may decline a security test: the run then stops with a note to open the pentest and choose an older model. The pentest takes longer than on an API, because each tool call is one CLI run.
 
+If OpenAI has approved your account for its cyber access program (Daybreak), choose it under **Settings · Provider · Cyber access**. Codex then runs with `--cyber-access-program`, and the OpenAI API gets the same program on each request, in scans and pentests alike. Left on "OpenAI default", nothing is requested. OpenAI decides what the account may do: asking for a program the account lacks is refused, not granted. `OPENHACK_OPENAI_CYBER_PROGRAM` still overrides the setting for the OpenAI API.
+
 For existing subscriptions:
 
 ```sh

@@ -23,7 +23,7 @@ import { ClaudeCodeClient, CodexClient } from "./subscription";
  */
 
 export type BridgeProvider = "codex" | "claude-code";
-export interface BridgeTarget { provider: BridgeProvider; model: string; reasoning?: ReasoningEffort }
+export interface BridgeTarget { provider: BridgeProvider; model: string; reasoning?: ReasoningEffort; /** Codex only: OpenAI's cyber access program (Daybreak) for every turn. */ cyberAccess?: "daybreak_blue" | "daybreak_red" }
 export interface BridgeSession {
   /** The base URL for the engine's `base_url` (the engine adds `/chat/completions`). */
   baseUrl: string;
@@ -215,7 +215,7 @@ export class Bridge {
     const allowTools = !!toolSet && body.tool_choice !== "none";
     const { system, prompt } = conversation(body.messages);
     const firstTurn = !body.messages.some(item => item.role === "tool" || item.tool_calls?.length);
-    const client = this.options.createClient?.(target) ?? (target.provider === "codex" ? new CodexClient(target.model, target.reasoning) : new ClaudeCodeClient(target.model, target.reasoning));
+    const client = this.options.createClient?.(target) ?? (target.provider === "codex" ? new CodexClient(target.model, target.reasoning, target.cyberAccess ? { cyberAccessProgram: target.cyberAccess } : {}) : new ClaudeCodeClient(target.model, target.reasoning));
     const stop = new AbortController();
     const timer = setTimeout(() => stop.abort(new Error("The subscription did not answer in time.")), this.options.turnTimeoutMs);
     const linked = AbortSignal.any([signal, stop.signal]);

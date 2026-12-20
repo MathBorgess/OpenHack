@@ -58,6 +58,11 @@ const REASONING_OPTIONS = [
   { value: "low", label: "Low" }, { value: "medium", label: "Medium" }, { value: "high", label: "High" }, { value: "xhigh", label: "Extra high" },
 ];
 
+/** OpenAI's cyber access program for security work, for accounts OpenAI has approved (Daybreak). */
+const CYBER_OPTIONS = [
+  { value: "", label: "OpenAI default" }, { value: "daybreak_blue", label: "Daybreak blue" }, { value: "daybreak_red", label: "Daybreak red" },
+];
+
 export function ProviderSettings({
   settings,
   lists,
@@ -65,6 +70,7 @@ export function ProviderSettings({
   onDefault,
   onModel,
   onReasoning,
+  onCyberAccess,
   onMetadata,
 }: {
   settings: SettingsView;
@@ -74,6 +80,8 @@ export function ProviderSettings({
   onModel: (ref: ProviderRef, model: string) => void;
   /** Reasoning effort for the default model; "" is the model's own default. */
   onReasoning?: (effort: string) => void;
+  /** OpenAI's cyber access program (Daybreak) for Codex and the OpenAI API; "" leaves it to OpenAI. */
+  onCyberAccess?: (program: string) => void;
   onMetadata: (settings: SettingsView) => void;
 }) {
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -159,6 +167,23 @@ export function ProviderSettings({
                       options={REASONING_OPTIONS}
                     />
                   </label>
+                )}
+                {ready && onCyberAccess && (ref === "codex" || ref === "openai") && (
+                  <>
+                    <label className="provider-field">
+                      <span className="provider-field-label">Cyber access (Daybreak)</span>
+                      <Select
+                        aria-label="Cyber access program"
+                        value={settings.cyberAccess ?? ""}
+                        disabled={disabled}
+                        onValueChange={onCyberAccess}
+                        options={CYBER_OPTIONS}
+                      />
+                    </label>
+                    <p className="provider-status">
+                      For accounts OpenAI approved for security work. It applies to Codex and the OpenAI API, in scans and pentests, and OpenAI decides what the account may do; a request for a program the account lacks is refused.
+                    </p>
+                  </>
                 )}
                 <div className="provider-row-actions">
                   {ready && !isDefault && model && (

@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { customEndpointsSchema, providerIds, isCustomRef, type ProviderRef, type ProviderStatus } from "./providers";
 import { reasoningEfforts } from "../harnesses/code-scanning/openai";
+
+/** OpenAI's cyber access programs a user can ask for; leaving it unset keeps OpenAI's default ("standard"). */
+export const cyberAccessPrograms = ["daybreak_blue", "daybreak_red"] as const;
+export type CyberAccessProgram = typeof cyberAccessPrograms[number];
 import type { Finding, Report, Status } from "../harnesses/code-scanning/types";
 export type { Finding, Report, Severity, Status } from "../harnesses/code-scanning/types";
 
@@ -19,6 +23,11 @@ export const settingsSchema = z.object({
   maxScanUsd: z.number().min(1).max(1000).optional(),
   steps: z.number().int().min(1).max(30),
   reasoning: z.enum(reasoningEfforts).optional(),
+  /**
+   * OpenAI's cyber access program for security work (Daybreak), for accounts OpenAI has approved. Used by
+   * Codex and the OpenAI API; unset leaves it to OpenAI's own default. OpenAI decides what an account may do.
+   */
+  cyberAccess: z.enum(cyberAccessPrograms).optional(),
   context: z.string().max(12000),
   /** Limits a new pentest starts with; each pentest can change its own. Unset fields use the engine's defaults. */
   pentestDefaults: z.object({
@@ -48,8 +57,8 @@ export const settingsSchema = z.object({
 });
 export type Settings = z.infer<typeof settingsSchema>;
 export interface SettingsView extends Settings { home: string; apiKeyConfigured: boolean; providers: ProviderStatus[] }
-export const settingsPatchSchema = settingsSchema.partial().extend({reasoning: z.enum(reasoningEfforts).nullable().optional()}).strict();
-export const startScanSchema = settingsSchema.omit({port: true, models: true, customEndpoints: true, onboarding: true, pentestDefaults: true, updateCheck: true, telemetry: true}).partial().extend({path: z.string().trim().min(1).max(4096)}).strict();
+export const settingsPatchSchema = settingsSchema.partial().extend({reasoning: z.enum(reasoningEfforts).nullable().optional(), cyberAccess: z.enum(cyberAccessPrograms).nullable().optional()}).strict();
+export const startScanSchema = settingsSchema.omit({port: true, cyberAccess: true, models: true, customEndpoints: true, onboarding: true, pentestDefaults: true, updateCheck: true, telemetry: true}).partial().extend({path: z.string().trim().min(1).max(4096)}).strict();
 export type StartScanInput = z.infer<typeof startScanSchema>;
 export const triagePatchSchema = z.object({status: z.enum(["open", "resolved", "dismissed"]).optional(), note: z.string().max(10000).optional()}).strict().refine(value => value.status !== undefined || value.note !== undefined, "Provide status or note.");
 export type TriagePatch = z.infer<typeof triagePatchSchema>;

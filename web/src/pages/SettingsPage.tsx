@@ -167,6 +167,10 @@ export function SettingsPage({ tab: requested }: { tab?: string }) {
                       setSettings({ ...settings, reasoning: (effort || undefined) as SettingsView["reasoning"] });
                       void save({ reasoning: effort || null });
                     }}
+                    onCyberAccess={(program) => {
+                      setSettings({ ...settings, cyberAccess: (program || undefined) as SettingsView["cyberAccess"] });
+                      void save({ cyberAccess: program || null });
+                    }}
                     onMetadata={mergeProviderMetadata}
                   />
                 </section>

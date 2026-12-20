@@ -190,7 +190,7 @@ export class LocalWorkspace {
       // Opt-in for organizations approved for OpenAI's Daybreak program (e.g. daybreak_blue): an explicit
       // program fails for organizations without it, so it is never sent unless this is set.
       const program = process.env.OPENHACK_OPENAI_CYBER_PROGRAM?.trim();
-      const accessProgram = program && /^[a-z_]{1,40}$/.test(program) ? program : undefined;
+      const accessProgram = program && /^[a-z_]{1,40}$/.test(program) ? program : settings.cyberAccess;
       return {ok: true, label: "the OpenAI API", ref: provider, model, api: "responses", key: credentials.openai!, reasoningEffort: "high", ...(accessProgram ? {accessProgram} : {})};
     }
     if (provider === "morph") {
@@ -201,7 +201,7 @@ export class LocalWorkspace {
     if (provider === "codex" || provider === "claude-code") {
       // No API key: the run reaches the signed-in CLI through the local bridge, which opens when the run starts.
       const reasoning = provider === settings.provider && ["low", "medium", "high", "xhigh"].includes(settings.reasoning ?? "") ? settings.reasoning : undefined;
-      return {ok: true, label: provider === "codex" ? "Codex" : "Claude Code", ref: provider, model, api: "chat_completions", key: "", bridge: {provider, model, ...(reasoning ? {reasoning} : {})}};
+      return {ok: true, label: provider === "codex" ? "Codex" : "Claude Code", ref: provider, model, api: "chat_completions", key: "", bridge: {provider, model, ...(reasoning ? {reasoning} : {}), ...(provider === "codex" && settings.cyberAccess ? {cyberAccess: settings.cyberAccess} : {})}};
     }
     const endpoint = endpoints.find(e => e.id === customRefId(provider))!;
     return {
@@ -271,7 +271,7 @@ export class LocalWorkspace {
       const models = {[merged.provider]: merged.model, ...merged.models};
       // The early single `custom` endpoint becomes the first saved endpoint.
       const customEndpoints = merged.customEndpoints ?? (legacyEndpoint ? [legacyEndpoint] : undefined);
-      return settingsSchema.safeParse({...merged, models, model: models[merged.provider] ?? merged.model, reasoning: merged.reasoning ?? undefined, customEndpoints});
+      return settingsSchema.safeParse({...merged, models, model: models[merged.provider] ?? merged.model, reasoning: merged.reasoning ?? undefined, cyberAccess: merged.cyberAccess ?? undefined, customEndpoints});
     };
     const settings = build(saved);
     if (settings.success) return settings.data;
@@ -314,8 +314,8 @@ export class LocalWorkspace {
       const merged = {...current, ...(switched ? {reasoning: undefined} : {}), ...valid, provider, model, models, customEndpoints};
       // A changed set of endpoints re-lists their models.
       if (valid.customEndpoints !== undefined) for (const [key] of this.modelCache) if (isCustomRef(key)) this.modelCache.delete(key);
-      const settings = settingsSchema.parse({...merged, reasoning: merged.reasoning ?? undefined});
-      await atomicJson(join(this.home, "settings.json"), {...settings, reasoning: settings.reasoning ?? null}, { durable: true });
+      const settings = settingsSchema.parse({...merged, reasoning: merged.reasoning ?? undefined, cyberAccess: merged.cyberAccess ?? undefined});
+      await atomicJson(join(this.home, "settings.json"), {...settings, reasoning: settings.reasoning ?? null, cyberAccess: settings.cyberAccess ?? null}, { durable: true });
       return this.settingsView(settings);
     } finally { await release(); }
   }
