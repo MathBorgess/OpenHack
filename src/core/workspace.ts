@@ -2,7 +2,7 @@ import { realpath, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { z } from "zod";
 import { reasoningEfforts, type AgentClient } from "../harnesses/code-scanning/openai";
-import { createClient, defaultModel, providerStatuses, requireProvider } from "../providers";
+import { createClient, defaultModel, openAiAccessProgram, providerStatuses, requireProvider } from "../providers";
 import { KeyRejectedError, checkEndpointKey, listProviderModels, morphCatalog, morphPrices } from "../providers/models";
 import { LEGACY_CUSTOM_ID, MORPH_BASE_URL, customEndpointSchema, customKeyName, providerLabel, customRef, customRefId, isCustomRef } from "../shared/providers";
 import type { CustomEndpoint, ProviderModel, ProviderRef } from "../shared/providers";
@@ -187,10 +187,8 @@ export class LocalWorkspace {
     }
     if (!model) return {ok: false, detail: "Choose a model for the endpoint in Settings."};
     if (provider === "openai") {
-      // Opt-in for organizations approved for OpenAI's Daybreak program (e.g. daybreak_blue): an explicit
-      // program fails for organizations without it, so it is never sent unless this is set.
-      const program = process.env.OPENHACK_OPENAI_CYBER_PROGRAM?.trim();
-      const accessProgram = program && /^[a-z_]{1,40}$/.test(program) ? program : settings.cyberAccess;
+      // Opt-in for accounts approved for OpenAI's Daybreak program: an explicit program fails for those without it.
+      const accessProgram = openAiAccessProgram(settings);
       return {ok: true, label: "the OpenAI API", ref: provider, model, api: "responses", key: credentials.openai!, reasoningEffort: "high", ...(accessProgram ? {accessProgram} : {})};
     }
     if (provider === "morph") {
