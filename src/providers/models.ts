@@ -208,13 +208,14 @@ const claudeCatalogSchema = z.object({
 
 /**
  * Claude Code's model picker for the signed-in account. Claude Code keeps it
- * in <config>/cache/model-catalog/<org>-<account>-cc.json (no secrets: model
- * IDs, names and sections). The newest account file wins, in Claude Code's
- * own order (its main picker first, then older versions).
+ * in <config>/cache/model-catalog/<org>-<account>-cc.json, or -ccd.json in
+ * newer versions (no secrets: model IDs, names and sections). The newest
+ * account file wins, in Claude Code's own order: its main picker first, then
+ * every older version it still offers (Opus 4.8, Sonnet 4.6, ...).
  */
 async function claudeCodeCatalog(configDir: string): Promise<ProviderModel[]> {
   const directory = join(configDir, "cache", "model-catalog");
-  const names = (await readdir(directory).catch(() => [])).filter(name => name.endsWith("-cc.json") && !name.startsWith("published-"));
+  const names = (await readdir(directory).catch(() => [])).filter(name => /-ccd?\.json$/.test(name) && !name.startsWith("published-"));
   let best: { fetchedAt: number; models: ProviderModel[] } | undefined;
   for (const name of names) {
     const file = Bun.file(join(directory, name));

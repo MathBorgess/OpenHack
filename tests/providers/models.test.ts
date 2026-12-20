@@ -97,6 +97,17 @@ test("Claude Code lists the signed-in account's model picker with exact IDs, new
   ]);
 });
 
+test("Claude Code reads the newer -ccd.json catalog and lists every version it offers, not only the latest", async () => {
+  const config = await mkdtemp(join(tmpdir(), "openhack-claude-config-"));
+  directories.push(config);
+  const catalog = join(config, "cache", "model-catalog");
+  await mkdir(catalog, { recursive: true });
+  const ids = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-4-5-20251001", "claude-opus-4-8", "claude-opus-4-7", "claude-sonnet-4-6"];
+  await writeFile(join(catalog, "org-account-ccd.json"), JSON.stringify({ version: 2, fetchedAt: 5, catalog: { config: { models: ids.map(id => ({ id, name: id })) } } }));
+  const runner = async () => { throw new Error("The catalog is enough; the CLI is not run."); };
+  expect((await listProviderModels("claude-code", { runner, claudeConfigDir: config })).map(model => model.id)).toEqual(ids);
+});
+
 test("each provider keeps its own model; the default provider's model follows the switch", async () => {
   const home = await mkdtemp(join(tmpdir(), "openhack-models-settings-"));
   directories.push(home);
