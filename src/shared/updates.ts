@@ -17,4 +17,7 @@ export interface UpdateView {
   error?: string;
 }
 export interface UpdateResponse { update: UpdateView }
-export const INSTALL_COMMAND = "curl -fsSL https://install.openhack.com | sh";
+export const FORK_REMOTE = "https://github.com/MathBorgess/OpenHack.git";
+export const UPDATE_BRANCH = "main";
+export const INSTALL_COMMAND = `git clone ${FORK_REMOTE}`;
+export const SOURCE_UPDATE_COMMAND = `git checkout ${UPDATE_BRANCH} && git pull --ff-only origin ${UPDATE_BRANCH} && bun install --frozen-lockfile && bun run build`;

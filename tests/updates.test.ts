@@ -34,7 +34,7 @@ async function release(version: string, options: { prints?: string; checksum?: s
   const fake = (async (input: RequestInfo | URL) => {
     const url = String(input);
     requests.push(url);
-    if (url === "https://api.github.com/repos/openhackai/OpenHack/releases/latest") return Response.json({ tag_name: `v${version}` });
+    if (url === "https://api.github.com/repos/MathBorgess/OpenHack/releases/latest") return Response.json({ tag_name: `v${version}` });
     if (url.endsWith(`/v${version}/${name}.tar.gz`)) return new Response(archive, { headers: { "content-length": String(archive.byteLength) } });
     if (url.endsWith(`/v${version}/${name}.tar.gz.sha256`)) return new Response(`${sha}  ${name}.tar.gz\n`);
     if (url.endsWith(`/v${version}/${name}.tar.gz.sig`) && options.signature === "endless") {
@@ -124,15 +124,50 @@ test("a download that reports another version is not installed", async () => {
   expect(await readFile(app.execPath, "utf8")).toContain("echo old");
 });
 
-test("the newest version is not installed again, and a source checkout is never replaced", async () => {
+test("the newest version is not installed again, and a source checkout updates from main", async () => {
   const app = await release("2.1.0");
   const current = new Updater({ home: app.home, version: "2.1.0", standalone: true, execPath: app.execPath, target: "test-x64", fetch: app.fake, keys });
   expect((await current.view()).available).toBe(false);
   await expect(current.install()).rejects.toThrow("already up to date");
-  const source = new Updater({ home: app.home, version: "2.0.0", standalone: false, execPath: app.execPath, target: "test-x64", fetch: app.fake, keys });
-  expect(await source.view()).toMatchObject({ available: true, canInstall: false, reason: "This copy runs from source. Update it with git." });
-  await expect(source.install()).rejects.toThrow("curl -fsSL https://install.openhack.com | sh");
+  const commands: string[] = [];
+  const git = async (args: string[]) => {
+    commands.push(args.join(" "));
+    if (args[0] === "fetch") return "";
+    if (args[0] === "status") return "";
+    if (args[0] === "rev-parse" && args[1] === "origin/main") return "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n";
+    if (args[0] === "rev-parse" && args[1] === "HEAD") return "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n";
+    if (args[0] === "rev-parse" && args[1] === "--abbrev-ref") return "main\n";
+    if (args[0] === "checkout" || args[0] === "pull") return "";
+    throw new Error(`unexpected git ${args.join(" ")}`);
+  };
+  const ran: string[] = [];
+  const source = new Updater({
+    home: app.home, version: "2.0.0", standalone: false, execPath: app.execPath, sourceRoot: app.root, git,
+    run: async (command, args) => { ran.push([command, ...args].join(" ")); },
+  });
+  expect(await source.view({ check: true })).toMatchObject({ available: true, canInstall: true, latest: "aaaaaaa" });
+  await source.install();
+  expect(commands).toContain("checkout main");
+  expect(commands).toContain("pull --ff-only origin main");
+  expect(ran).toEqual(["bun install --frozen-lockfile", "bun run build"]);
   expect(await readFile(app.execPath, "utf8")).toContain("echo old");
+});
+
+test("a dirty clone is not updated from main", async () => {
+  const app = await release("2.1.0");
+  const source = new Updater({
+    home: app.home, version: "2.0.0", standalone: false, execPath: app.execPath, sourceRoot: app.root,
+    git: async args => {
+      if (args[0] === "fetch") return "";
+      if (args[0] === "status") return " M README.md\n";
+      if (args[0] === "rev-parse" && args[1] === "origin/main") return "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n";
+      if (args[0] === "rev-parse" && args[1] === "HEAD") return "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n";
+      if (args[0] === "rev-parse") return "main\n";
+      return "";
+    },
+  });
+  expect(await source.view({ check: true })).toMatchObject({ available: true, canInstall: false, reason: "This clone has uncommitted changes. Commit or stash them, then update from main." });
+  await expect(source.install()).rejects.toThrow("git checkout main && git pull --ff-only origin main && bun install --frozen-lockfile && bun run build");
 });
 
 test("with automatic checks off nothing is asked until the person asks, and one answer is reused", async () => {
