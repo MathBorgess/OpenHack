@@ -8,6 +8,7 @@ import {
   providerDefinitions,
   providerLabel,
   type ProviderModel,
+  type ProviderModelsResponse,
   type ProviderRef,
 } from "../../../src/shared/providers";
 import { Button } from "./controls/Button";
@@ -15,9 +16,9 @@ import { Select } from "./controls/Select";
 import { ProviderCredentials } from "./ProviderCredentials";
 import { CustomEndpointDialog } from "./CustomEndpointSettings";
 import { BrandMark, ProviderIcon } from "./provider-icons";
-import { ChevronDown, Plus } from "./nucleo-icons";
+import { ChevronDown, Plus, RefreshCw } from "./nucleo-icons";
 import { Input } from "./controls/Input";
-import { ErrorBanner } from "./ui";
+import { ErrorBanner, Spinner } from "./ui";
 import { errorMessage, request } from "../api";
 import { PROVIDER_PRESETS, normalizeUrl, presetForUrl, type ProviderPreset } from "../provider-presets";
 
@@ -58,6 +59,42 @@ const REASONING_OPTIONS = [
   { value: "low", label: "Low" }, { value: "medium", label: "Medium" }, { value: "high", label: "High" }, { value: "xhigh", label: "Extra high" },
 ];
 
+/** OpenAI's cyber access program for security work, for accounts OpenAI has approved (Daybreak). */
+const CYBER_OPTIONS = [
+  { value: "", label: "OpenAI default" }, { value: "daybreak_blue", label: "Daybreak blue" }, { value: "daybreak_red", label: "Daybreak red" },
+];
+
+/**
+ * Claude Code keeps its own list of models (every version the account may use) and refreshes it only now and
+ * then. This makes it fetch the list again, so a model released since shows up.
+ */
+function RenewClaudeModels({ disabled, onModels }: { disabled: boolean; onModels: (models: ProviderModel[]) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<{ text: string; failed: boolean } | null>(null);
+  async function renew() {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const result = await request<ProviderModelsResponse>("/providers/claude-code/models/renew", { method: "POST", body: "{}", timeoutMs: 60_000 });
+      onModels(result.models);
+      setMessage({ text: `${result.models.length} models listed.`, failed: false });
+    } catch (failure) {
+      setMessage({ text: errorMessage(failure), failed: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="provider-field">
+      <Button className="button" disabled={disabled || busy} onClick={() => void renew()}>
+        {busy ? <Spinner size={12} /> : <RefreshCw size={12} />}
+        {busy ? "Updating…" : "Update model list"}
+      </Button>
+      {message && <p className="provider-status" role={message.failed ? "alert" : "status"}>{message.text}</p>}
+    </div>
+  );
+}
+
 export function ProviderSettings({
   settings,
   lists,
@@ -65,6 +102,8 @@ export function ProviderSettings({
   onDefault,
   onModel,
   onReasoning,
+  onCyberAccess,
+  onModels,
   onMetadata,
 }: {
   settings: SettingsView;
@@ -74,6 +113,10 @@ export function ProviderSettings({
   onModel: (ref: ProviderRef, model: string) => void;
   /** Reasoning effort for the default model; "" is the model's own default. */
   onReasoning?: (effort: string) => void;
+  /** OpenAI's cyber access program (Daybreak) for Codex and the OpenAI API; "" leaves it to OpenAI. */
+  onCyberAccess?: (program: string) => void;
+  /** Claude Code's model list after it was fetched again. */
+  onModels?: (ref: ProviderRef, models: ProviderModel[]) => void;
   onMetadata: (settings: SettingsView) => void;
 }) {
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -148,6 +191,7 @@ export function ProviderSettings({
                     <ProviderModelControl refId={ref} ready={ready} model={model} lists={lists} disabled={disabled} onModel={onModel} settings={settings} />
                   </label>
                 )}
+                {ready && ref === "claude-code" && onModels && <RenewClaudeModels disabled={disabled} onModels={(models) => onModels(ref, models)} />}
                 {isDefault && onReasoning && (
                   <label className="provider-field">
                     <span className="provider-field-label">Reasoning effort</span>
@@ -159,6 +203,23 @@ export function ProviderSettings({
                       options={REASONING_OPTIONS}
                     />
                   </label>
+                )}
+                {ready && onCyberAccess && (ref === "codex" || ref === "openai") && (
+                  <>
+                    <label className="provider-field">
+                      <span className="provider-field-label">Cyber access (Daybreak)</span>
+                      <Select
+                        aria-label="Cyber access program"
+                        value={settings.cyberAccess ?? ""}
+                        disabled={disabled}
+                        onValueChange={onCyberAccess}
+                        options={CYBER_OPTIONS}
+                      />
+                    </label>
+                    <p className="provider-status">
+                      For accounts OpenAI approved for security work. It applies to Codex and the OpenAI API, in scans and pentests, and OpenAI decides what the account may do; a request for a program the account lacks is refused.
+                    </p>
+                  </>
                 )}
                 <div className="provider-row-actions">
                   {ready && !isDefault && model && (

@@ -10,6 +10,24 @@ const text = [{type: "message", content: [{type: "output_text", text: '{"ok":tru
 const call = (name: string, args: unknown, id = "call-1") => ({type: "function_call", name, arguments: JSON.stringify(args), call_id: id});
 const response = (output: unknown = text, status = "completed") => Response.json({status, output});
 
+describe("OpenAI cyber access program", () => {
+  test("is sent on every request only when one is chosen", async () => {
+    for (const program of [undefined, "daybreak_blue"]) {
+      let body: Record<string, unknown> = {};
+      const client = new OpenAIClient("fixture", "fixture", undefined, async (_url, init) => { body = JSON.parse(String(init.body)); return response(); }, undefined, "OpenAI", program);
+      await client.run(options({steps: 0, allowTools: false}));
+      if (program) expect(body.access_programs).toEqual({cyber: program}); else expect("access_programs" in body).toBe(false);
+    }
+  });
+  test("comes from the environment first, then Settings, and an odd environment value is ignored", async () => {
+    const { openAiAccessProgram } = await import("../../src/providers");
+    expect(openAiAccessProgram({}, {})).toBeUndefined();
+    expect(openAiAccessProgram({cyberAccess: "daybreak_red"}, {})).toBe("daybreak_red");
+    expect(openAiAccessProgram({cyberAccess: "daybreak_red"}, {OPENHACK_OPENAI_CYBER_PROGRAM: "daybreak_blue"})).toBe("daybreak_blue");
+    expect(openAiAccessProgram({cyberAccess: "daybreak_red"}, {OPENHACK_OPENAI_CYBER_PROGRAM: "bad value!"})).toBe("daybreak_red");
+  });
+});
+
 describe("OpenAI source-only boundary", () => {
   test("supports a single bounded pass without exposing source tools", async () => {
     let body: Record<string, unknown> = {}, finish = "";

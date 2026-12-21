@@ -22,6 +22,12 @@ export interface AgentOptions<T> {
    */
   textResult?: (text: string) => unknown;
   onTool: (name: string, args: Record<string, unknown>) => unknown;
+  /**
+   * Hands the next turn's tool requests (arguments already checked against the tool set) back to the
+   * caller instead of running them, and ends the call there. Only the subscription (CLI) clients honour
+   * it: it is how the pentest bridge answers one chat turn at a time.
+   */
+  handOffTools?: (calls: { name: string; args: Record<string, unknown> }[]) => void;
   onUsage: (input: number, output: number, cached?: number) => void;
   onEvent: (message: string) => void;
   beforeRequest?: () => Promise<void>;
@@ -49,7 +55,7 @@ const responseSchema = z.object({
 
 export class OpenAIClient implements AgentClient {
   /** `label` names the provider in errors: "OpenAI", or a custom endpoint speaking the Responses API. */
-  constructor(private key: string, private model: string, private base = "https://api.openai.com/v1", private request: (url: string, init: RequestInit) => Promise<Response> = fetch, private reasoningEffort?: ReasoningEffort, private label = "OpenAI") {
+  constructor(private key: string, private model: string, private base = "https://api.openai.com/v1", private request: (url: string, init: RequestInit) => Promise<Response> = fetch, private reasoningEffort?: ReasoningEffort, private label = "OpenAI", private accessProgram?: string) {
     if (!key.trim()) throw new Error("Set OPENAI_API_KEY in your shell to scan.");
   }
   private async post(body: unknown, signal: AbortSignal, beforeRequest?: () => Promise<void>, onEvent?: (message: string) => void) {
@@ -117,6 +123,8 @@ export class OpenAIClient implements AgentClient {
       const response = await this.post({
         model: this.model, instructions: options.system ?? systemPrompt, input, store: false,
         ...(this.reasoningEffort ? { reasoning: { effort: this.reasoningEffort } } : {}),
+        // OpenAI's cyber access program (Daybreak), for accounts approved for it; the same field the pentest engine sends.
+        ...(this.accessProgram ? { access_programs: { cyber: this.accessProgram } } : {}),
         include: ["reasoning.encrypted_content"], max_output_tokens: 10000,
         ...(allowTools ? { tools: definitions, tool_choice: step === options.steps ? "none" : "auto", parallel_tool_calls: false } : {}),
         ...(options.textResult ? {} : { text: { format: { type: "json_schema", name: options.name.replace(/[^a-zA-Z0-9]/g, "_").slice(0, 64) || "Agent", strict: true, schema: z.toJSONSchema(options.schema) } } }),

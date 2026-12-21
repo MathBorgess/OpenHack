@@ -118,3 +118,14 @@ test("an endpoint with no model yet says so by name instead of calling the reque
   const saved = await workspace.updateSettings({ provider: `custom:${id}` as never, model: "team-model" });
   expect(saved.model).toBe("team-model");
 });
+
+test("the cyber access program is saved, reloads, and clears back to OpenAI's default", async () => {
+  const directory = await home({ provider: "codex", model: "gpt-test", workers: 8, steps: 20, context: "", port: 6969 });
+  const workspace = new LocalWorkspace({ home: directory, listModels: async () => [] });
+  expect((await workspace.getConfiguration()).cyberAccess).toBeUndefined();
+  expect((await workspace.updateSettings({ cyberAccess: "daybreak_red" })).cyberAccess).toBe("daybreak_red");
+  expect((await new LocalWorkspace({ home: directory, listModels: async () => [] }).getConfiguration()).cyberAccess).toBe("daybreak_red");
+  expect((await workspace.updateSettings({ cyberAccess: null })).cyberAccess).toBeUndefined();
+  expect((await new LocalWorkspace({ home: directory, listModels: async () => [] }).getConfiguration()).cyberAccess).toBeUndefined();
+  await expect(workspace.updateSettings({ cyberAccess: "daybreak_green" as never })).rejects.toThrow();
+});

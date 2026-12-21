@@ -2,8 +2,8 @@ import { realpath, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { z } from "zod";
 import { reasoningEfforts, type AgentClient } from "../harnesses/code-scanning/openai";
-import { createClient, defaultModel, providerStatuses, requireProvider } from "../providers";
-import { KeyRejectedError, checkEndpointKey, listProviderModels, morphCatalog, morphPrices } from "../providers/models";
+import { createClient, defaultModel, openAiAccessProgram, providerStatuses, requireProvider } from "../providers";
+import { KeyRejectedError, checkEndpointKey, listProviderModels, morphCatalog, morphPrices, renewClaudeCodeCatalog } from "../providers/models";
 import { LEGACY_CUSTOM_ID, MORPH_BASE_URL, customEndpointSchema, customKeyName, providerLabel, customRef, customRefId, isCustomRef } from "../shared/providers";
 import type { CustomEndpoint, ProviderModel, ProviderRef } from "../shared/providers";
 import { initializeExecution, newReport, scan, ScanControl, type ScanLimits } from "../harnesses/code-scanning/scanner";
@@ -16,6 +16,7 @@ import { settingsSchema, settingsPatchSchema, startScanSchema, triagePatchSchema
 import { readCredentials, effectiveCredentials, saveCredential, removeCredential as deleteSavedCredential, type ApiCredentials, type CredentialProvider } from "./credentials";
 import { LocalChats } from "./chats";
 import { LocalPentests, type PentestModel, type PentestsOptions } from "../harnesses/pentest/pentests";
+import { Bridge } from "../providers/bridge";
 import { OpenHackAccount, type AccountOptions } from "./account";
 
 /** Sign-in with OpenHack and its pentest mailbox stay hidden until OPENHACK_ACCOUNT=1: the hosted side is not live yet. */
@@ -32,6 +33,8 @@ export interface WorkspaceOptions {
   clientFactory?: (settings: Settings, credentials: ApiCredentials) => AgentClient;
   /** Lists a provider's models; tests pass a fake so they never reach a provider. */
   listModels?: typeof listProviderModels;
+  /** Makes Claude Code fetch its model picker again; tests pass a fake so they never run the CLI. */
+  renewClaudeCode?: typeof renewClaudeCodeCatalog;
   /** Checks an endpoint key directly where its model list is public (OpenRouter). Off when listModels is faked. */
   checkEndpointKey?: typeof checkEndpointKey;
   /** Overrides for the pentest harness (tests use a fake harness). */
@@ -57,6 +60,8 @@ export class LocalWorkspace {
   private readonly chats: LocalChats;
   /** Pentests run the Python pentest harness; they use the OpenAI API key and OpenAI model from settings. */
   readonly pentests: LocalPentests;
+  /** Answers a pentest's model requests with a Codex or Claude Code subscription; open only while such a run goes. */
+  private readonly bridge: Bridge;
   /** The optional OpenHack sign-in; it only unlocks hosted extras such as pentest inbox addresses. */
   /** The optional OpenHack account: off unless OPENHACK_ACCOUNT=1 (its hosted mailbox is not live yet). */
   readonly account?: OpenHackAccount;
@@ -66,12 +71,15 @@ export class LocalWorkspace {
     this.clientFactory = options.clientFactory ?? createClient;
     this.checkProvider = !options.clientFactory;
     this.modelLister = options.listModels ?? listProviderModels;
+    this.claudeCodeRenewer = options.renewClaudeCode ?? renewClaudeCodeCatalog;
     this.checkEndpointKey = options.checkEndpointKey ?? (options.listModels ? undefined : checkEndpointKey);
     if (options.account || accountEnabled()) this.account = new OpenHackAccount({ home: this.home, ...options.account });
     const account = this.account;
+    this.bridge = new Bridge();
     this.pentests = new LocalPentests({
       home: this.home,
       model: choice => this.pentestModel(choice),
+      bridge: this.bridge,
       ...(account ? { mailbox: (count: number, label: string) => account.requestMailbox(count, label) } : {}),
       defaults: async () => (await this.getConfiguration()).pentestDefaults,
       ...options.pentests,
@@ -138,6 +146,12 @@ export class LocalWorkspace {
     const listed = await this.listModels(provider, false, settings).catch(() => []);
     return listed[0]?.id ?? (isCustomRef(provider) ? "" : defaultModel(provider));
   }
+  private claudeCodeRenewer: typeof renewClaudeCodeCatalog;
+  /** Claude Code's models, after making it fetch its model picker again (the CLI keeps its own cache). */
+  async renewClaudeCodeModels(): Promise<ProviderModel[]> {
+    await this.claudeCodeRenewer();
+    return this.listModels("claude-code", true);
+  }
   private modelCache = new Map<ProviderRef, {expires: number; pending: Promise<ProviderModel[]>}>();
   /** Live model list for a provider (API, or the signed-in CLI), cached for five minutes. */
   async listModels(provider: ProviderRef, refresh = false, settings?: Settings): Promise<ProviderModel[]> {
@@ -162,36 +176,39 @@ export class LocalWorkspace {
     const endpoints = settings.customEndpoints ?? [];
     const statuses = await providerStatuses(false, saved, endpoints);
     const ready = (ref: ProviderRef) => !!statuses.find(status => status.id === ref)?.ready;
-    // Providers that can run pentests: OpenAI, Morph, and every custom endpoint.
-    const canPentest = (ref: ProviderRef) => ref === "openai" || ref === "morph" || isCustomRef(ref);
-    const candidates: ProviderRef[] = ["openai", "morph", ...endpoints.map(e => customRef(e.id))];
+    // Providers that can run pentests: OpenAI, Morph, every custom endpoint, and (through the bridge) Codex and Claude Code.
+    const canPentest = (ref: ProviderRef) => ref === "openai" || ref === "morph" || ref === "codex" || ref === "claude-code" || isCustomRef(ref);
+    const candidates: ProviderRef[] = ["openai", "morph", ...endpoints.map(e => customRef(e.id)), "codex", "claude-code"];
     let provider: ProviderRef | undefined;
     let model: string | undefined;
     if (choice) {
       // A pentest's own model: used as chosen, never swapped for another behind the user's back.
       const ref = choice.provider as ProviderRef;
-      const name = isCustomRef(ref) ? endpoints.find(e => e.id === customRefId(ref))?.name : ref === "openai" ? "OpenAI" : ref === "morph" ? "Morph" : choice.provider;
+      const name = isCustomRef(ref) ? endpoints.find(e => e.id === customRefId(ref))?.name : ref === "openai" ? "OpenAI" : ref === "morph" ? "Morph" : ref === "codex" ? "Codex" : ref === "claude-code" ? "Claude Code" : choice.provider;
       if (!canPentest(ref) || !candidates.includes(ref)) return {ok: false, detail: `This pentest runs on ${name ?? "a provider"}, which is no longer set up. Set it up again in Settings, or start a new pentest with another model.`};
       if (!ready(ref)) return {ok: false, detail: `This pentest runs on ${name}, which is not connected. Connect it in Settings.`};
       provider = ref;
       model = choice.name;
     } else {
       provider = canPentest(settings.provider) && ready(settings.provider) ? settings.provider : candidates.find(ready);
-      if (!provider) return {ok: false, detail: "Pentests run on OpenAI, Morph or a custom OpenAI-compatible endpoint. Connect one in Settings."};
+      if (!provider) return {ok: false, detail: "Pentests run on OpenAI, Morph, a custom OpenAI-compatible endpoint, or a Codex or Claude Code subscription. Connect one in Settings."};
       model = settings.models?.[provider] ?? (provider === settings.provider ? settings.model : undefined) ?? await this.defaultModelFor(provider, settings);
     }
     if (!model) return {ok: false, detail: "Choose a model for the endpoint in Settings."};
     if (provider === "openai") {
-      // Opt-in for organizations approved for OpenAI's Daybreak program (e.g. daybreak_blue): an explicit
-      // program fails for organizations without it, so it is never sent unless this is set.
-      const program = process.env.OPENHACK_OPENAI_CYBER_PROGRAM?.trim();
-      const accessProgram = program && /^[a-z_]{1,40}$/.test(program) ? program : undefined;
+      // Opt-in for accounts approved for OpenAI's Daybreak program: an explicit program fails for those without it.
+      const accessProgram = openAiAccessProgram(settings);
       return {ok: true, label: "the OpenAI API", ref: provider, model, api: "responses", key: credentials.openai!, reasoningEffort: "high", ...(accessProgram ? {accessProgram} : {})};
     }
     if (provider === "morph") {
       // Morph publishes its prices, so the spend limit applies to every Morph model.
       const prices = await morphCatalog().then(catalog => morphPrices(catalog, model)).catch(() => undefined);
       return {ok: true, label: "Morph", ref: provider, model, api: "chat_completions", baseUrl: MORPH_BASE_URL, key: credentials.morph!, ...(prices ? {prices} : {})};
+    }
+    if (provider === "codex" || provider === "claude-code") {
+      // No API key: the run reaches the signed-in CLI through the local bridge, which opens when the run starts.
+      const reasoning = provider === settings.provider && ["low", "medium", "high", "xhigh"].includes(settings.reasoning ?? "") ? settings.reasoning : undefined;
+      return {ok: true, label: provider === "codex" ? "Codex" : "Claude Code", ref: provider, model, api: "chat_completions", key: "", bridge: {provider, model, ...(reasoning ? {reasoning} : {}), ...(provider === "codex" && settings.cyberAccess ? {cyberAccess: settings.cyberAccess} : {})}};
     }
     const endpoint = endpoints.find(e => e.id === customRefId(provider))!;
     return {
@@ -261,7 +278,7 @@ export class LocalWorkspace {
       const models = {[merged.provider]: merged.model, ...merged.models};
       // The early single `custom` endpoint becomes the first saved endpoint.
       const customEndpoints = merged.customEndpoints ?? (legacyEndpoint ? [legacyEndpoint] : undefined);
-      return settingsSchema.safeParse({...merged, models, model: models[merged.provider] ?? merged.model, reasoning: merged.reasoning ?? undefined, customEndpoints});
+      return settingsSchema.safeParse({...merged, models, model: models[merged.provider] ?? merged.model, reasoning: merged.reasoning ?? undefined, cyberAccess: merged.cyberAccess ?? undefined, customEndpoints});
     };
     const settings = build(saved);
     if (settings.success) return settings.data;
@@ -304,8 +321,8 @@ export class LocalWorkspace {
       const merged = {...current, ...(switched ? {reasoning: undefined} : {}), ...valid, provider, model, models, customEndpoints};
       // A changed set of endpoints re-lists their models.
       if (valid.customEndpoints !== undefined) for (const [key] of this.modelCache) if (isCustomRef(key)) this.modelCache.delete(key);
-      const settings = settingsSchema.parse({...merged, reasoning: merged.reasoning ?? undefined});
-      await atomicJson(join(this.home, "settings.json"), {...settings, reasoning: settings.reasoning ?? null}, { durable: true });
+      const settings = settingsSchema.parse({...merged, reasoning: merged.reasoning ?? undefined, cyberAccess: merged.cyberAccess ?? undefined});
+      await atomicJson(join(this.home, "settings.json"), {...settings, reasoning: settings.reasoning ?? null, cyberAccess: settings.cyberAccess ?? null}, { durable: true });
       return this.settingsView(settings);
     } finally { await release(); }
   }
@@ -487,6 +504,7 @@ export class LocalWorkspace {
     const entries = [...this.active.values()];
     for (const entry of entries) entry.abort.abort(new Error("Scanner shutting down."));
     await Promise.allSettled([...entries.map(entry => entry.done), this.chats.shutdown(), this.pentests.shutdown()]);
+    await this.bridge.stop();
     this.account?.shutdown();
   }
 }

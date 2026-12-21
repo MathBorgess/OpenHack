@@ -5,13 +5,14 @@ import { z } from "zod";
 import type { AgentClient, AgentOptions, ReasoningEffort } from "../harnesses/code-scanning/openai";
 import { systemPrompt } from "../harnesses/code-scanning/prompts";
 import { scanTools, scanToolSet } from "../harnesses/code-scanning/tools";
+import { classifyCliFailure } from "./cli-failure";
 import { createEnvelopeSchema, inspectEvent, parseAnswer, parseToolArguments, createClaudeProtocolMonitor, ClaudeSourceRequest, ClaudeSourceCorrection, type Envelope } from "./cli-protocol";
 import { anthropicOutputSchema } from "./anthropic";
 import { runCli, subscriptionEnvironment, type CliRunner } from "./cli-process";
 
 export type SubscriptionProvider = "codex" | "claude";
 export interface SubscriptionReadiness { installed: boolean; authenticated: boolean; subscription: boolean; ready: boolean; authentication?: "chatgpt" | "api-key" | "claude-subscription"; message: string }
-export interface SubscriptionOptions { runner?: CliRunner; timeoutMs?: number; signal?: AbortSignal }
+export interface SubscriptionOptions { runner?: CliRunner; timeoutMs?: number; signal?: AbortSignal; /** Codex only: ask OpenAI for its cyber access program (Daybreak) on every turn. */ cyberAccessProgram?: "daybreak_blue" | "daybreak_red" }
 const claudeIsolation = ["--safe-mode", "--restricted", "--setting-sources", "", "--settings", JSON.stringify({disableAllHooks: true, apiKeyHelper: "", forceLoginMethod: "claudeai"})];
 const codexDisabledFeatures = ["shell_tool", "unified_exec", "code_mode", "code_mode_host", "hooks", "plugins", "remote_plugin", "apps", "browser_use", "browser_use_external", "computer_use", "in_app_browser", "image_generation", "view_image", "multi_agent", "multi_agent_v2", "memories", "skill_search", "skill_mcp_dependency_install", "workspace_dependencies", "sleep_tool", "goals"];
 
@@ -49,7 +50,7 @@ abstract class SubscriptionClient implements AgentClient {
   protected abstract provider: SubscriptionProvider;
   private readonly runner: CliRunner;
   private readiness?: Promise<SubscriptionReadiness>;
-  constructor(protected model: string, protected reasoning?: ReasoningEffort, private options: SubscriptionOptions = {}) {
+  constructor(protected model: string, protected reasoning?: ReasoningEffort, protected options: SubscriptionOptions = {}) {
     if (!model.trim() || model.length > 200) throw new Error("Select a valid subscription model.");
     this.runner = options.runner ?? runCli;
   }
@@ -115,12 +116,20 @@ abstract class SubscriptionClient implements AgentClient {
         if (Buffer.byteLength(prompt) > 8 * 1024 * 1024) throw new Error("Subscription scan context exceeded its limit; this pass is incomplete.");
         let envelope: Envelope<T>;
         try {
-          const onStdoutLine = this.provider === "claude" ? createClaudeProtocolMonitor(toolSet) : (line: string) => inspectEvent(this.provider, line);
-          const result = await this.runner({command: this.provider, args: this.args(schemaFile, schema, instructionsFile, readiness, instructions), cwd: directory, input: prompt, env: subscriptionEnvironment(), signal: options.signal, timeoutMs: this.options.timeoutMs, onStdoutLine});
+          const checkLine = this.provider === "claude" ? createClaudeProtocolMonitor(toolSet) : (line: string) => inspectEvent(this.provider, line);
+          // What the CLI printed before a generic failure says why it failed (a usage limit, a busy service).
+          const seen: string[] = [];
+          const onStdoutLine = (line: string) => { if (seen.length < 400) seen.push(line.slice(0, 8192)); checkLine(line); };
+          const explain = (error: unknown, stderr = ""): unknown => {
+            if (!(error instanceof Error) || !/could not complete this request|exited before completing/.test(error.message)) return error;
+            return classifyCliFailure(this.provider === "codex" ? "codex" : "claude", seen, stderr) ?? error;
+          };
+          const result = await this.runner({command: this.provider, args: this.args(schemaFile, schema, instructionsFile, readiness, instructions), cwd: directory, input: prompt, env: subscriptionEnvironment(), signal: options.signal, timeoutMs: this.options.timeoutMs, onStdoutLine}).catch((error: unknown) => { throw explain(error); });
           if (result.exitCode !== 0 && /unexpected argument|unrecognized option|unknown (?:option|feature)|invalid value.*(?:flag|argument)/i.test(result.stderr)) throw new Error(`Update the official ${this.provider === "codex" ? "Codex" : "Claude Code"} CLI: required scanner isolation flags are unsupported.`);
-          if (result.exitCode !== 0) throw new Error(`${this.provider === "codex" ? "Codex" : "Claude Code"} exited before completing the request. Check subscription access and model availability.`);
+          if (result.exitCode !== 0) throw explain(new Error(`${this.provider === "codex" ? "Codex" : "Claude Code"} exited before completing the request. Check subscription access and model availability.`), result.stderr);
           options.signal.throwIfAborted();
-          envelope = parseAnswer(this.provider, result.stdout, options.schema, options.onUsage, toolSet).envelope;
+          try { envelope = parseAnswer(this.provider, result.stdout, options.schema, options.onUsage, toolSet).envelope; }
+          catch (error) { seen.push(...result.stdout.split(/\r?\n/).slice(-400)); throw explain(error, result.stderr); }
         } catch (error) {
           options.signal.throwIfAborted();
           if (this.provider !== "claude" || !(error instanceof ClaudeSourceRequest || error instanceof ClaudeSourceCorrection)) throw error;
@@ -139,6 +148,15 @@ abstract class SubscriptionClient implements AgentClient {
           envelope = {toolCalls: error.calls, result: null};
         }
         transcript.push({role: "assistant", response: envelope.toolCalls.length ? {kind: "tools", toolCalls: envelope.toolCalls} : {kind: "result", result: envelope.result}});
+        if (envelope.toolCalls.length && options.handOffTools) {
+          if (!allowTools) throw new Error("Subscription agent returned an unavailable source-tool request.");
+          let calls: { name: string; args: Record<string, unknown> }[];
+          try { calls = envelope.toolCalls.map(call => ({name: call.name, args: parseToolArguments(call, toolSet)})); }
+          catch { throw new Error("Subscription agent requested invalid tool arguments."); }
+          options.handOffTools(calls);
+          options.onFinish?.("completed");
+          return undefined as T;
+        }
         if (envelope.toolCalls.length) {
           if (!allowTools) throw new Error("Subscription agent returned an unavailable source-tool request.");
           if (step === options.steps) { options.onFinish?.("tool_limit"); throw new Error("Subscription agent exceeded its source-tool budget."); }
@@ -169,10 +187,11 @@ export class CodexClient extends SubscriptionClient {
   constructor(model: string, reasoning?: ReasoningEffort, options: SubscriptionOptions = {}) {
     super(model, reasoning, options);
     if (reasoning && !["low", "medium", "high", "xhigh"].includes(reasoning)) throw new Error("Codex reasoning must be low, medium, high, or xhigh.");
+    if (options.cyberAccessProgram && !["daybreak_blue", "daybreak_red"].includes(options.cyberAccessProgram)) throw new Error("Unknown cyber access program.");
   }
   protected provider = "codex" as const;
   protected args(schemaFile: string, _schema: string, instructionsFile: string, readiness: SubscriptionReadiness): string[] {
-    return ["--no-daemon", "exec", "--ignore-user-config", "--ignore-rules", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", ...(this.model === "default" ? [] : ["--model", this.model]), "--output-schema", schemaFile, "--json", "--color", "never",
+    return ["--no-daemon", "exec", ...(this.options.cyberAccessProgram ? ["--cyber-access-program", this.options.cyberAccessProgram] : []), "--ignore-user-config", "--ignore-rules", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", ...(this.model === "default" ? [] : ["--model", this.model]), "--output-schema", schemaFile, "--json", "--color", "never",
       ...codexDisabledFeatures.flatMap(feature => ["--disable", feature]),
       ...["model_provider=\"openai\"", ...(readiness.authentication === "chatgpt" ? ["forced_login_method=\"chatgpt\""] : []), "approval_policy=\"never\"", "web_search=\"disabled\"", "project_doc_max_bytes=0", "mcp_servers={}", "notify=[]", `model_instructions_file=${JSON.stringify(instructionsFile)}`, ...(this.reasoning ? [`model_reasoning_effort=${JSON.stringify(this.reasoning)}`] : [])].flatMap(setting => ["--config", setting]), "-"];
   }

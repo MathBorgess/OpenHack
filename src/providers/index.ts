@@ -13,16 +13,26 @@ export function defaultModel(provider: ProviderId): string {
   return providerDefinitions[provider].defaultModel;
 }
 
+/**
+ * The OpenAI cyber access program (Daybreak) to ask for on the OpenAI API: OPENHACK_OPENAI_CYBER_PROGRAM
+ * when set (any program name OpenAI offers), else the one chosen in Settings. Never sent unless chosen:
+ * an explicit program fails for organizations without it.
+ */
+export function openAiAccessProgram(settings: Pick<Settings, "cyberAccess">, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const named = env.OPENHACK_OPENAI_CYBER_PROGRAM?.trim();
+  return named && /^[a-z_]{1,40}$/.test(named) ? named : settings.cyberAccess;
+}
+
 export function createClient(settings: Settings, saved: ApiCredentials = {}): AgentClient {
   const credentials = effectiveCredentials(saved);
   switch (settings.provider) {
-    case "openai": return new OpenAIClient(credentials.openai ?? "", settings.model, undefined, undefined, settings.reasoning);
+    case "openai": return new OpenAIClient(credentials.openai ?? "", settings.model, undefined, undefined, settings.reasoning, undefined, openAiAccessProgram(settings));
     case "anthropic": return new AnthropicClient(credentials.anthropic ?? "", settings.model, undefined, settings.reasoning);
     case "morph": {
       if (!credentials.morph) throw new Error("Connect a Morph API key in Settings or set MORPH_API_KEY.");
       return new ChatCompletionsClient(credentials.morph, settings.model, MORPH_BASE_URL, "Morph");
     }
-    case "codex": return new CodexClient(settings.model, settings.reasoning);
+    case "codex": return new CodexClient(settings.model, settings.reasoning, settings.cyberAccess ? {cyberAccessProgram: settings.cyberAccess} : {});
     case "claude-code": return new ClaudeCodeClient(settings.model, settings.reasoning);
     default: {
       if (!isCustomRef(settings.provider)) throw new Error("Unknown provider.");
