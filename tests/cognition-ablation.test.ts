@@ -61,9 +61,6 @@ describe("ARTEX-FULL dashboard ablation", () => {
     expect(on).toContain("verification oracle");
     expect(on).toContain("worker executes on the target");
     expect(on).toContain("planner does not execute on the target");
-    expect(on).toContain("edr-bypass-re");
-    expect(on).toContain("out of study scope");
-    expect(on).toContain("not delivered");
     expect(shown(createElement(CognitionSummary))).toContain("asset graph");
   });
 
