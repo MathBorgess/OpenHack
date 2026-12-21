@@ -375,7 +375,7 @@ function UpdatesCard({ settings, onChange }: { settings: SettingsView; onChange:
         <div className="settings-row">
           <div className="settings-row-text">
             <label className="settings-row-title" htmlFor="settings-update-check">Check for updates automatically</label>
-            <span className="settings-row-desc">Asks GitHub for the newest OpenHack version a few times a day. Nothing about you or your work is sent.</span>
+            <span className="settings-row-desc">Asks this fork's main a few times a day. Nothing about you or your work is sent.</span>
           </div>
           <Checkbox id="settings-update-check" checked={settings.updateCheck !== false} onCheckedChange={checked => void save({ updateCheck: checked })} />
         </div>

@@ -1,5 +1,9 @@
 # OpenHack
 
+This repository is [Matheus Borges](https://github.com/MathBorgess)'s fork of [openhackai/OpenHack](https://github.com/openhackai/OpenHack). It keeps the local scanner and the authorized pentest harness, and it widens the study surface: extra pentest capabilities, cognition and metacognition as an optional comparison preset, and a human-in-the-loop path so a researcher can audit a run and, later, guide it.
+
+Install the cloned copy of this fork. Prefer `main`. The official installer and the official GitHub releases install upstream OpenHack.
+
 OpenHack is a local AI security scanner. It reviews source code, and it pentests running web apps you are authorized to test. Pick a project or a target, connect your AI provider, and review findings in a browser dashboard or your terminal.
 
 ![OpenHack v2 demo showing onboarding, scanning, and reviewing findings](docs/assets/openhack-v2-demo.gif)
@@ -11,43 +15,82 @@ OpenHack does two things:
 
 Scan history, findings, notes, and configuration stay in your local workspace. No account is needed. The selected AI provider processes the source excerpts or requests needed for each review.
 
-## Install
+## This fork
 
-On macOS or Linux:
+Upstream OpenHack scans source and pentests authorized web apps. This fork keeps that product and uses it as a study harness.
+
+- **Wider pentest capabilities.** The optional ARTEX-FULL preset adds a planner, typed tools, ToolRAG, structured graph memory, DEBRIEF records, traffic analysis, and an evidence oracle, copied from a pinned ARTEX revision and kept behind the same authorization, consent, scope, pacing, and traffic-marker safeguards.
+- **Cognition and metacognition.** A pentest stays on the current reproducible baseline unless the researcher turns **Aumento cognitivo (ARTEX-FULL)** on. With the preset on, the run records planner decisions, graph nodes, and deterministic metacognitive sensors so Baseline and ARTEX-FULL can be compared. Sensors advise; they do not change scope, pacing, or rules. Three identical tool failures pause that intent.
+- **Human-in-the-loop audit and guidance.** With cognition on, the run graph opens a read-only second-planner view: planner trail, validated and unvalidated findings, unexplored surface, and metacognitive signals. Steer, kill, and resume-from-node are drawn as the next HITL contract and stay disabled in this delivery. Starting or resuming a run still goes through the consent dialog.
+
+This fork is installed from a git clone. `https://install.openhack.com` and the archives on [openhackai/OpenHack releases](https://github.com/openhackai/OpenHack/releases) install upstream OpenHack.
+
+## Install this fork
+
+Clone this repository and run that copy. Prefer `main`. On macOS or Linux you need the Bun version pinned in [`.bun-version`](.bun-version). Pentests also need Docker (see [Pentests](#pentests)). An AI provider is required to scan.
+
+### Remove the default OpenHack
+
+The default install is the standalone executable from upstream, usually `~/.local/bin/openhack`. Stop it, then remove that executable so `openhack` cannot keep launching the default build. Scan history in `~/.openhack` stays.
 
 ```sh
-curl -fsSL https://install.openhack.com | sh
+if command -v openhack >/dev/null 2>&1; then
+  openhack dashboard stop || true
+fi
+
+rm -f "$HOME/.local/bin/openhack"
+rm -rf "$HOME/.local/bin/openhack-licenses"
+
+hash -r
+command -v openhack && echo "Another openhack is still on PATH: $(command -v openhack)"
 ```
 
-The installer currently selects **v2.1.1**. It detects your OS and processor, downloads the matching GitHub release archive, verifies its SHA-256 checksum, and installs `openhack` in `~/.local/bin`. License notices are preserved in `~/.local/bin/openhack-licenses`. It needs no sudo, does not modify shell profiles, and does not start the app automatically. If needed, add the directory to your current terminal's PATH:
+If `command -v openhack` still prints a path, that copy is a different install. Remove or rename it before continuing. Leave `~/.openhack` in place unless you also want to discard local scans, pentests, settings, and credentials.
+
+The official installer, `curl -fsSL https://install.openhack.com | sh`, puts the default upstream executable back. Leave it unused on this fork.
+
+### Install the cloned copy
 
 ```sh
+git clone https://github.com/MathBorgess/OpenHack.git
+cd OpenHack
+git checkout main
+bun install --frozen-lockfile
+bun run build
+```
+
+`git clone` already checks out `main`. Keep that branch unless you are working on another one.
+
+Put this checkout on your `PATH` in place of the default executable:
+
+```sh
+mkdir -p "$HOME/.local/bin"
+cat > "$HOME/.local/bin/openhack" <<EOF
+#!/bin/sh
+exec bun "$(pwd)/src/cli/index.ts" "\$@"
+EOF
+chmod +x "$HOME/.local/bin/openhack"
 export PATH="$HOME/.local/bin:$PATH"
+hash -r
+command -v openhack
+openhack version
 openhack
 ```
 
-To select a version or installation directory:
+`command -v openhack` should print `$HOME/.local/bin/openhack`. The dashboard opens at **http://127.0.0.1:6969**. From the checkout you can also run `bun src/cli/index.ts` without the wrapper.
+
+A cloned copy is updated from this fork's `main`:
 
 ```sh
-curl -fsSL https://install.openhack.com | sh -s -- --version 2.1.1 --install-dir "$HOME/.local/bin"
+git checkout main
+git pull --ff-only origin main
+bun install --frozen-lockfile
+bun run build
 ```
 
-**Release status:** [v2.1.1 is available](https://github.com/openhackai/OpenHack/releases/tag/v2.1.1) for macOS and Linux. Both macOS builds are Developer ID signed and Apple notarized. Windows downloads are deferred until publisher signing is ready. Earlier releases use the previous harness and are not installed by this script.
+From a terminal, `openhack update` does the same when the checkout is clean. If a later step reinstalls the standalone upstream executable, remove it again with the steps above.
 
-To install manually, use the standalone downloads on [GitHub Releases](https://github.com/openhackai/OpenHack/releases). Choose the archive matching your operating system and processor:
-
-| Operating system | Processor | Archive suffix |
-| --- | --- | --- |
-| macOS | Apple Silicon | `darwin-arm64.tar.gz` |
-| macOS | Intel | `darwin-x64.tar.gz` |
-| Linux | ARM64 | `linux-arm64.tar.gz` |
-| Linux | x64 | `linux-x64.tar.gz` |
-
-The standalone executable includes the Bun runtime, dashboard assets and the pentest engine. It requires no separate Bun, Node.js, Python, or package installation; pentests also need Docker (see [Pentests](#pentests)). Linux archives target glibc systems; Alpine/musl is not supported by these builds.
-
-Extract the archive, then run `openhack`. You can place the executable in a directory on your `PATH` to run it from any terminal. Archives also include licenses and a build manifest; a separate SHA-256 checksum file accompanies each download.
-
-An AI provider is required to scan. API-key mode needs no additional provider software. To use a Codex or Claude Code subscription, install and sign in to that provider's official CLI.
+To use a Codex or Claude Code subscription, install and sign in to that provider's official CLI. API-key mode needs no additional provider software.
 
 ## Start your first scan
 
@@ -191,7 +234,7 @@ openhack config                      # Show settings
 openhack config set model gpt-6-sol
 openhack docker status               # Whether Docker is ready for pentests
 
-openhack update                      # Install the newest release
+openhack update                      # Update this clone from main
 openhack update check
 
 openhack dashboard status
@@ -243,18 +286,25 @@ Project code is read, not executed. Required source excerpts and paths are sent 
 
 ## Updating
 
-OpenHack checks GitHub for a newer release a few times a day. When there is one, the dashboard shows a notice with an **Update** button, and Settings → Workspace has the same button. From a terminal:
+This fork updates from its own `main` on [MathBorgess/OpenHack](https://github.com/MathBorgess/OpenHack). From the clone:
 
 ```sh
-openhack update          # download, check and install the newest release
-openhack update check    # only say whether there is one
+git checkout main
+git pull --ff-only origin main
+bun install --frozen-lockfile
+bun run build
 ```
 
-An update downloads the release for your system from GitHub, checks it against its published SHA-256 and OpenHack's signature, confirms the new executable runs, and replaces the installed one. A running background dashboard restarts on the new version. Scan data stays in your workspace. An update is refused while a scan or pentest is running.
+Or, from a terminal:
 
-The check asks GitHub for the latest release and sends nothing about you or your work. Turn it off in Settings, with `openhack config set updateCheck off`, or with `OPENHACK_NO_UPDATE_CHECK=1`; you can still update by hand.
+```sh
+openhack update          # fetch main, rebuild this clone
+openhack update check    # only say whether main is ahead
+```
 
-Version 2.0.0 has no updater. Run the installer again once to get one: `curl -fsSL https://install.openhack.com | sh`. A copy run from source is updated with git, and Windows downloads are replaced by hand.
+A cloned copy does not download an upstream release. `openhack update` refuses a dirty checkout, and it is refused while a scan or pentest is running. After a successful update, a running background dashboard restarts on the rebuilt copy. Scan data stays in your workspace.
+
+The check asks this fork's `origin/main` and sends nothing about you or your work. Turn it off in Settings, with `openhack config set updateCheck off`, or with `OPENHACK_NO_UPDATE_CHECK=1`; you can still update by hand.
 
 ## Anonymous install and update event
 
@@ -273,8 +323,9 @@ Turn it off in Settings → Workspace, with `openhack config set telemetry off`,
 Install the Bun version pinned in `.bun-version`, then:
 
 ```sh
-git clone https://github.com/openhackai/OpenHack.git
+git clone https://github.com/MathBorgess/OpenHack.git
 cd OpenHack
+git checkout main
 bun install --frozen-lockfile
 bun run dev
 ```
@@ -336,6 +387,6 @@ Copyright (c) 2026 OpenHack. OpenHack is licensed under the **GNU Affero General
 
 This license applies from the license-change commit onward. The previously published **v2.0.0** release and earlier MIT-licensed revisions retain their original MIT terms.
 
-Source code and build instructions are available in [this repository](https://github.com/openhackai/OpenHack). For a release, use its matching Git tag to obtain the corresponding source.
+Source code and build instructions are available in [this fork](https://github.com/MathBorgess/OpenHack) and in the [upstream repository](https://github.com/openhackai/OpenHack). For an upstream release, use its matching Git tag to obtain the corresponding source. This fork is a modified version of OpenHack under the same AGPL-3.0-only terms.
 
 Third-party components retain their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Standalone distributions include Bun, font, and dependency license notices.

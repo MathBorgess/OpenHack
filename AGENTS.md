@@ -1,5 +1,16 @@
 # OpenHack v2 guidance
 
+## This fork
+
+This repository is Matheus Borges's fork of [openhackai/OpenHack](https://github.com/openhackai/OpenHack) ([MathBorgess/OpenHack](https://github.com/MathBorgess/OpenHack)). It keeps the local scanner and the authorized pentest harness. The study purpose is to widen pentest capabilities, to add and measure cognition and metacognition, and to give a human researcher a way to audit a run and, later, to guide it.
+
+- Cognition is optional. The default pentest remains the current reproducible baseline. Only `experiment.preset: "artex_full"` with `cognition: true` turns the ARTEX-FULL study modules on. Keep Baseline × ARTEX-FULL comparable, and keep the preset marked on the engagement, the run, and the report.
+- Metacognition sensors advise. They do not change scope, pacing, authorization, or rules. The fail-loop gate may pause an intent after three identical tool failures.
+- Human-in-the-loop in this delivery is audit-first: the second-planner view is read-only (planner trail, finding buckets, unexplored surface, metacognitive signals). Steer, kill, and resume-from-node are a future HITL contract and stay disabled until they go through the same consent dialog as every other start or resume. Do not enable those controls, and do not add another path that starts, resumes, or steers a pentest around `PentestConsentDialog`.
+- Install the cloned copy of this fork. Prefer `main`. Do not name a feature branch in the general install or update instructions.
+- This fork is installed from git, not from `https://install.openhack.com` or upstream GitHub releases. When asked how to install this version, tell the person to stop the default dashboard, remove `~/.local/bin/openhack` (and any other default `openhack` still on `PATH`), clone `https://github.com/MathBorgess/OpenHack.git`, check out `main`, build, and put that checkout on `PATH`. Keep `~/.openhack` unless they ask to discard local data. Update a clone from `origin/main`.
+- Keep every pentest safeguard below at least as strict. Wider capabilities, cognition, and HITL do not relax authorization, consent, the traffic marker, scope and pacing, the non-destructive default, or the run record.
+
 ## Scope
 
 This repository contains the local Bun/TypeScript CLI, its React/Vite dashboard, and two harnesses. The dashboard binds to loopback and stores scans, pentests, findings, settings, and credentials under the user's `.openhack` directory.
@@ -24,7 +35,7 @@ OpenHack must stay fully usable with no account: scanning, pentesting, findings 
 - **What leaves the machine:** the sign-in exchange, the request for addresses (a count and a label made from the target's host), and the polling for mail. Mail to those addresses is received and kept by OpenHack. Source code, targets beyond that label, findings, reports and model keys are never sent to OpenHack.
 - Mail is written by the target or by a stranger. The tester is told to treat it as data, and the dashboard's activity names the sender and recipient, not the content.
 - Adding another hosted service needs the same shape: optional, behind this sign-in, a failure never blocks local work, and what it sends is documented here and in the README. Do not add telemetry beyond the install and update event below.
-- **Updates** (`src/core/updates.ts`). OpenHack asks GitHub for the latest release, and on request downloads it, checks its published SHA-256 and its signature, confirms it runs, and renames it over the installed executable; the dashboard then restarts on it. Every release archive is signed (`bun run sign:release`, an Ed25519 key whose public half is `RELEASE_KEYS`): the updater refuses a release without a valid `.sig`, so sign before publishing. The private key never belongs in this repository; to rotate, ship the new public key one release before signing with it. Nothing new starts in the dashboard while an update installs. Only a release executable replaces itself. It is refused while a scan or pentest runs. The check can be turned off (`updateCheck`, `OPENHACK_NO_UPDATE_CHECK=1`).
+- **Updates** (`src/core/updates.ts`). On this fork a cloned copy updates from `origin/main` of [MathBorgess/OpenHack](https://github.com/MathBorgess/OpenHack): fetch `main`, fast-forward, reinstall, and rebuild. A dirty checkout is refused. The dashboard then restarts on the rebuilt copy. Nothing new starts in the dashboard while an update installs. It is refused while a scan or pentest runs. The check can be turned off (`updateCheck`, `OPENHACK_NO_UPDATE_CHECK=1`). Do not point this fork's install or update path at `https://install.openhack.com` or at upstream OpenHack releases. A standalone release executable, if one is published from this fork, still checks the published SHA-256 and signature (`RELEASE_KEYS`) before replacing itself.
 - **Install and update event** (`src/core/telemetry.ts`). The only telemetry: one event on install and one per update, carrying the version, the previous version, the operating system, the processor type and a random per-install ID. Never add another event or another property, and never send paths, targets, providers, models, findings or usage. It is documented in the README and in `openhack --help`, and is off with `telemetry` set to false, `OPENHACK_TELEMETRY=0`, `DO_NOT_TRACK`, in CI and in source checkouts, and a failure never blocks anything. It goes to OpenHack's own collector, which stores the event and its arrival time and no address; the collector and its dashboard are private and are not part of this repository, and no credential for either belongs here.
 - Tests use a fake app (`tests/account.test.ts`) and a fake mailbox (`engine/tests/test_mailbox.py`); automated tests must not call the OpenHack app, GitHub or the analytics host.
 
@@ -57,6 +68,7 @@ Tests cover each of these (`engine/tests/test_marker.py`, `test_guardrails.py`, 
 - `openhack scan` scans the current directory. Explicit commands and provider shortcuts are supported; maintain command-specific help.
 - Use the shared Base UI controls and existing app styles. Use the existing app/Nucleo icons; do not add another icon library.
 - Preserve explicit user models and saved scan configuration when resuming.
+- README install instructions for this fork clone this repository, prefer `main`, and replace the default standalone install. Update that clone from `origin/main`.
 
 ## Validation
 

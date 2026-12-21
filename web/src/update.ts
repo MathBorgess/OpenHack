@@ -37,11 +37,11 @@ async function follow(from: string): Promise<void> {
     await new Promise(resolve => setTimeout(resolve, 1000));
     try {
       const health = await request<{ version?: string }>("/health", { timeoutMs: 4000 });
-      // The update installs the newest release at that moment, which can be later than the one this tab knew of.
-      if (health.version && health.version !== from) { window.location.reload(); return; }
       const { update } = await request<UpdateResponse>("/update", { timeoutMs: 4000 });
       set({ view: update });
       if (update.state === "failed") { set({ target: undefined, error: update.error ?? "The update failed." }); return; }
+      // The update installs the newest copy at that moment. A clone rebuild can keep the same package version.
+      if (health.version && (health.version !== from || update.state === "installed")) { window.location.reload(); return; }
     } catch { /* the dashboard is restarting; keep asking */ }
   }
   set({ target: undefined, error: "The dashboard did not come back after updating. Run openhack in a terminal to start it." });

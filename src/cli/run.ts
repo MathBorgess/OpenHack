@@ -69,7 +69,7 @@ export async function runCli(args: string[], injectedWorkspace?: LocalWorkspace)
     // Updating restarts the dashboard, which would stop work in progress.
     if (dashboard.activeScans > 0) throw new Error("A scan or pentest is running. Update when it finishes.");
     if (!view.canInstall) throw new Error(`${view.reason} To update, run: ${view.command}`);
-    console.log(`Downloading OpenHack ${view.latest}…`);
+    console.log(view.command.startsWith("git ") ? "Updating this clone from main…" : `Downloading OpenHack ${view.latest}…`);
     await updater.install();
     console.log(`Updated OpenHack ${view.current} to ${view.latest}.`);
     // Work may have started in the dashboard while this downloaded; restarting would stop it.
