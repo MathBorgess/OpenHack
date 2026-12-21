@@ -57,8 +57,7 @@ export function OpenHackAccountSettings() {
         <div>
           <h2>OpenHack account</h2>
           <p>
-            Optional. OpenHack scans and pentests without an account. Signing in gives each pentest its own inbox addresses, so it can
-            finish sign-ups and logins that send a code or a link by email.
+            Optional. OpenHack scans and pentests without an account. Pentest inbox addresses now come from the local collector.
           </p>
         </div>
       </div>
@@ -72,7 +71,7 @@ export function OpenHackAccountSettings() {
               <div className="settings-row-text">
                 <span className="settings-row-title">Signed in{account.email ? ` as ${account.email}` : ""}</span>
                 <span className="settings-row-desc">
-                  {account.organization ? `Organization: ${account.organization}. ` : ""}New pentests get inbox addresses from OpenHack.
+                  {account.organization ? `Organization: ${account.organization}. ` : ""}Pentests use the local collector for mail and callbacks.
                 </span>
               </div>
               <div className="settings-row-control account-actions">
@@ -102,7 +101,7 @@ export function OpenHackAccountSettings() {
             <div className="settings-row">
               <div className="settings-row-text">
                 <span className="settings-row-title">Not signed in</span>
-                <span className="settings-row-desc">Pentests run without inbox addresses, so they cannot complete email verification.</span>
+                <span className="settings-row-desc">Sign-in is optional. Pentests still get local inbox addresses from the collector.</span>
               </div>
               <div className="settings-row-control account-actions">
                 <Button className="button primary" disabled={busy} onClick={() => void act("/account/sign-in")}>
