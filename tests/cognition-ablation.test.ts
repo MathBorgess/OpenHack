@@ -1,0 +1,164 @@
+import { describe, expect, test } from "bun:test";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createElement } from "react";
+import { engagementInputSchema } from "../src/shared/pentest";
+import { CognitionChoice, CognitionSummary, ExperimentBadge } from "../web/src/pages/pentests/CognitionPanel";
+import { SecondPlanner } from "../web/src/pages/pentests/SecondPlanner";
+import { graphFromEvents, provenanceOf } from "../web/src/pages/pentests/RunGraph";
+import {
+  cognitionEnabled, experimentFromToggle, experimentLabel, experimentOf, findingBuckets,
+  metacognitiveSignals, plannerTrail, sanitizeActivityText, sanitizeActivityValue, sanitizeSetup,
+  unexploredSurface,
+} from "../web/src/pages/pentests/cognition";
+
+const shown = (node: ReturnType<typeof createElement>) =>
+  renderToStaticMarkup(node).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+
+describe("ARTEX-FULL dashboard ablation", () => {
+  test("the toggle is off by default and writes baseline; on writes artex_full with cognition", () => {
+    expect(experimentFromToggle(false)).toEqual({ preset: "baseline", cognition: false });
+    expect(experimentFromToggle(true)).toEqual({ preset: "artex_full", cognition: true });
+    expect(cognitionEnabled(undefined)).toBe(false);
+    expect(cognitionEnabled({ preset: "baseline", cognition: false })).toBe(false);
+    expect(cognitionEnabled({ preset: "artex_full", cognition: true })).toBe(true);
+    expect(experimentLabel(undefined)).toBe("Baseline");
+    expect(experimentLabel({ preset: "artex_full", cognition: true })).toBe("Aumento cognitivo: ARTEX-FULL");
+  });
+
+  test("saving without the field still parses, so existing pentests stay baseline", () => {
+    const parsed = engagementInputSchema.parse({
+      name: "Staging",
+      targetUrl: "https://staging.example.com",
+      authorization: { confirmed: true },
+    });
+    expect(parsed.experiment).toBeUndefined();
+    expect(engagementInputSchema.parse({
+      name: "Staging",
+      targetUrl: "https://staging.example.com",
+      authorization: { confirmed: true },
+      experiment: { preset: "artex_full", cognition: true },
+    }).experiment).toEqual({ preset: "artex_full", cognition: true });
+  });
+
+  test("the summary stays hidden until the toggle is on, then covers every required topic", () => {
+    const off = shown(createElement(CognitionChoice, { checked: false, onChange: () => {} }));
+    expect(off).toContain("Aumento cognitivo (ARTEX-FULL)");
+    expect(off).not.toContain("Intelligent Planner");
+    const on = shown(createElement(CognitionChoice, { checked: true, onChange: () => {} }));
+    expect(on).toContain("Intelligent Planner");
+    expect(on).toContain("never runs commands");
+    expect(on).toContain("Zero intents is valid only when coverage is complete");
+    expect(on).toContain("traffic_search");
+    expect(on).toContain("graph_snapshot");
+    expect(on).toContain("intent_debrief");
+    expect(on).toContain("top 12");
+    expect(on).toContain("ToolRAG hides");
+    expect(on).toContain("DEBRIEF");
+    expect(on).toContain("ColdGraph");
+    expect(on).toContain("Closed-hypothesis lock");
+    expect(on).toContain("Fail-loop pause");
+    expect(on).toContain("OOB channel");
+    expect(on).toContain("verification oracle");
+    expect(on).toContain("worker executes on the target");
+    expect(on).toContain("planner does not execute on the target");
+    expect(on).toContain("edr-bypass-re");
+    expect(on).toContain("out of study scope");
+    expect(on).toContain("not delivered");
+    expect(shown(createElement(CognitionSummary))).toContain("asset graph");
+  });
+
+  test("the run badge and report prefer the experiment block from report.json", () => {
+    expect(shown(createElement(ExperimentBadge, { experiment: { preset: "baseline", cognition: false } }))).toBe("Baseline");
+    expect(shown(createElement(ExperimentBadge, { experiment: { preset: "artex_full", cognition: true } }))).toBe("Aumento cognitivo: ARTEX-FULL");
+    expect(experimentOf({
+      report: { experiment: { preset: "artex_full", cognition: true, artex_sha: "abc" } },
+      engagement: { experiment: { preset: "baseline", cognition: false } },
+    })).toEqual({ preset: "artex_full", cognition: true });
+  });
+
+  test("execution consent still starts unticked and the run starts only from that dialog", async () => {
+    const consent = await Bun.file("web/src/pages/pentests/PentestConsent.tsx").text();
+    const created = await Bun.file("web/src/pages/pentests/NewPentest.tsx").text();
+    const detail = await Bun.file("web/src/pages/pentests/PentestDetail.tsx").text();
+    const run = await Bun.file("web/src/pages/pentests/PentestRunPage.tsx").text();
+    expect(consent).toContain("useEffect(() => { if (open) setAgreed(false); }, [open]);");
+    expect(consent).toContain("disabled={!agreed || !targets.length}");
+    expect(created).toContain("PentestConsentDialog");
+    expect(created).toContain("setAsking(true)");
+    expect(detail).toContain("PentestConsentDialog");
+    expect(run).toContain("PentestConsentDialog");
+    expect(created).not.toContain("launch() : advance()");
+  });
+
+  test("ARTEX-FULL graph events keep extended kinds and provenance; baseline replay still rebuilds goal, asset and finding", () => {
+    const events = [
+      { at: "t0", event: "graph", op: "node", id: "goal:1", kind: "goal", label: "https://staging.example.com", data: {} },
+      { at: "t1", event: "graph", op: "node", id: "route:/login", kind: "asset", label: "/login", data: { asset: "route", probes: 0 } },
+      { at: "t2", event: "graph", op: "node", id: "finding:1", kind: "finding", label: "IDOR", data: { status: "candidate" } },
+      { at: "t3", event: "graph", op: "node", id: "hyp:1", kind: "hypothesis", label: "Login bypass", data: { written_by: "worker", intent: "auth", evidence_ids: ["e1"] } },
+      { at: "t4", event: "graph", op: "node", id: "debrief:1", kind: "debrief", label: "Closed auth", data: { adjacent_pivots: ["/admin"] } },
+      { at: "t5", event: "graph", op: "node", id: "signal:1", kind: "signal", label: "stagnation", data: { detail: "three identical intents" } },
+    ];
+    const graph = graphFromEvents(events);
+    expect([...graph.nodes.values()].map((node) => node.kind).sort()).toEqual(["asset", "debrief", "finding", "goal", "hypothesis", "signal"]);
+    expect(provenanceOf(graph.nodes.get("hyp:1")!)).toEqual({ writer: "worker", intent: "auth", evidence: "e1" });
+  });
+
+  test("the second-planner view is read-only and draws disabled HITL controls", () => {
+    const html = renderToStaticMarkup(createElement(SecondPlanner, {
+      events: [
+        { at: "t1", event: "planner", action: "emitted", intent: "auth", reason: "login untested" },
+        { at: "t2", event: "planner", action: "refused", intent: "pay", reason: "closed hypothesis" },
+        { at: "t3", event: "graph", op: "node", id: "finding:1", kind: "finding", label: "IDOR", data: { status: "validated" } },
+        { at: "t4", event: "graph", op: "node", id: "route:/admin", kind: "asset", label: "/admin", data: { probes: 0 } },
+        { at: "t5", event: "signal", label: "fail-loop", text: "three identical failures" },
+      ],
+      report: {
+        findings: [], unproven: [], rejected: [],
+        coverage: { classes_never_tried: ["idor"] },
+      },
+    }));
+    const text = html.replace(/<[^>]+>/g, " ");
+    expect(text).toContain("Planner decision trail");
+    expect(text).toContain("emitted");
+    expect(text).toContain("refused");
+    expect(text).toContain("closed hypothesis");
+    expect(text).toContain("Validated");
+    expect(text).toContain("Unexplored surface");
+    expect(text).toContain("/admin");
+    expect(text).toContain("idor");
+    expect(text).toContain("fail-loop");
+    expect(text).toContain("Steer");
+    expect(text).toContain("Kill");
+    expect(text).toContain("Resume from this node");
+    expect(html).toMatch(/disabled/);
+    expect(html).not.toMatch(/Launch pentest|Resume last run|Run again/);
+  });
+
+  test("activity sanitizers keep counts and exchange ids and drop tokens, mail bodies and traffic bodies", () => {
+    expect(sanitizeActivityText("mail token ohmb_secretvalue")).toContain("[redacted]");
+    expect(sanitizeActivityValue({
+      exchange_id: "ex-1", count: 4, token: "ohmb_secret", body: "one-time code 123456",
+      request_body: "password=hunter2", response_body: "session=abc",
+    })).toEqual({ exchange_id: "ex-1", count: 4 });
+    expect(sanitizeSetup({
+      target_url: "https://staging.example.com",
+      mailbox: { token: "ohmb_secret", addresses: ["a@inbox.example"] },
+      mailbox_addresses: ["a@inbox.example"],
+    })).toEqual({ target_url: "https://staging.example.com", mailbox_addresses: ["a@inbox.example"] });
+  });
+
+  test("planner trail, finding buckets, unexplored surface and signals read the recorded events", () => {
+    const events = [
+      { at: "t1", event: "planner", action: "steered", intent: "auth", reason: "focus login" },
+      { at: "t2", event: "planner", action: "killed", intent: "auth", reason: "fail-loop" },
+      { at: "t3", event: "candidate", title: "Open redirect" },
+      { at: "t4", event: "graph", op: "node", id: "debrief:1", kind: "debrief", label: "done", data: { adjacent_pivots: ["/admin"] } },
+      { at: "t5", event: "metacognition", label: "stagnation", text: "no finding" },
+    ];
+    expect(plannerTrail(events).map((item) => item.action)).toEqual(["steered", "killed"]);
+    expect(findingBuckets(events).candidate).toEqual(["Open redirect"]);
+    expect(unexploredSurface(events).debriefPivots).toEqual(["/admin"]);
+    expect(metacognitiveSignals(events)[0]?.name).toBe("stagnation");
+  });
+});
