@@ -101,7 +101,7 @@ describe("ARTEX-FULL dashboard ablation", () => {
     expect(provenanceOf(graph.nodes.get("hyp:1")!)).toEqual({ writer: "worker", intent: "auth", evidence: "e1" });
   });
 
-  test("the second-planner view is read-only and draws disabled HITL controls", () => {
+  test("the second-planner view draws HITL controls that stay inactive until a live intent is selected", () => {
     const html = renderToStaticMarkup(createElement(SecondPlanner, {
       events: [
         { at: "t1", event: "planner", action: "emitted", intent: "auth", reason: "login untested" },
@@ -116,6 +116,7 @@ describe("ARTEX-FULL dashboard ablation", () => {
       },
     }));
     const text = html.replace(/<[^>]+>/g, " ");
+    expect(text).toContain("Operator communication");
     expect(text).toContain("Planner decision trail");
     expect(text).toContain("emitted");
     expect(text).toContain("refused");
@@ -128,6 +129,7 @@ describe("ARTEX-FULL dashboard ablation", () => {
     expect(text).toContain("Steer");
     expect(text).toContain("Kill");
     expect(text).toContain("Resume from this node");
+    expect(text).toContain("Operator communication");
     expect(html).toMatch(/disabled/);
     expect(html).not.toMatch(/Launch pentest|Resume last run|Run again/);
   });

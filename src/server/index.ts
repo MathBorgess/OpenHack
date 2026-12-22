@@ -31,7 +31,8 @@ export type DashboardAccount = Pick<OpenHackAccount, "view" | "startSignIn" | "s
 
 export type DashboardPentests = Pick<LocalPentests,
   "list" | "get" | "create" | "update" | "remove" | "runs" | "getRun" | "startRun" | "cancelRun" |
-  "findings" | "updateFinding" | "setup" | "startDocker" | "prepare" | "runActivity" | "reportMarkdown" | "runFindings" | "resumeRun"
+  "findings" | "updateFinding" | "setup" | "startDocker" | "prepare" | "runActivity" | "reportMarkdown" | "runFindings" | "resumeRun" |
+  "answerSoundwave" | "hitlCommand"
 >;
 
 /** Pentest forms show the first validation message, which names the field to fix. */
@@ -65,6 +66,15 @@ const credentialSchema = z.object({ key: z.string().trim().min(1).max(8192).rege
 const emptyBodySchema = z.object({}).strict();
 /** Starting a pentest run: nothing, or the model to run it on instead (a retry after a refusal). */
 const startRunSchema = z.object({ model: z.object({ provider: z.string().trim().min(1).max(200), name: z.string().trim().min(1).max(200) }).strict().optional() }).strict();
+const soundwaveAnswerSchema = z.object({ id: z.string().trim().min(3).max(40), answer: z.string().trim().min(1).max(500) }).strict();
+const hitlCommandSchema = z.object({
+  action: z.enum(["steer", "kill", "resume", "message"]),
+  intent: z.string().trim().min(1).max(200).optional(),
+  focus: z.string().trim().max(500).optional(),
+  reason: z.string().trim().max(300).optional(),
+  text: z.string().trim().max(500).optional(),
+  confirmed: z.literal(true),
+}).strict();
 
 async function body(request: Request): Promise<unknown> {
   const error = mutationRequestError(request);
@@ -292,6 +302,20 @@ export function startDashboard(options: DashboardOptions): Bun.Server<void> {
                 "Cache-Control": "no-store",
               },
             });
+          }
+          const soundwaveMatch = path.match(/^\/api\/pentests\/([a-f0-9-]{36})\/runs\/([a-f0-9-]{36})\/soundwave\/answer$/);
+          if (soundwaveMatch) {
+            if (method !== "POST") throw new HttpError(405, "Method not allowed.");
+            const parsed = soundwaveAnswerSchema.safeParse(await body(request));
+            if (!parsed.success) throw new HttpError(400, "A Soundwave answer expects the question id and the answer.");
+            return json(await pentests.answerSoundwave(soundwaveMatch[1]!, soundwaveMatch[2]!, parsed.data));
+          }
+          const hitlMatch = path.match(/^\/api\/pentests\/([a-f0-9-]{36})\/runs\/([a-f0-9-]{36})\/hitl$/);
+          if (hitlMatch) {
+            if (method !== "POST") throw new HttpError(405, "Method not allowed.");
+            const parsed = hitlCommandSchema.safeParse(await body(request));
+            if (!parsed.success) throw new HttpError(400, "A HITL command expects an action and confirmed consent.");
+            return json(await pentests.hitlCommand(hitlMatch[1]!, hitlMatch[2]!, parsed.data));
           }
           const runMatch = path.match(/^\/api\/pentests\/([a-f0-9-]{36})\/runs(?:\/([a-f0-9-]{36})(?:\/(cancel|resume))?)?$/);
           if (runMatch) {

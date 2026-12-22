@@ -21,7 +21,7 @@ Upstream OpenHack scans source and pentests authorized web apps. This fork keeps
 
 - **Wider pentest capabilities.** The optional ARTEX-FULL preset adds a planner, typed tools, ToolRAG, structured graph memory, DEBRIEF records, traffic analysis, and an evidence oracle, copied from a pinned ARTEX revision and kept behind the same authorization, consent, scope, pacing, and traffic-marker safeguards.
 - **Cognition and metacognition.** A pentest stays on the current reproducible baseline unless the researcher turns **Aumento cognitivo (ARTEX-FULL)** on. With the preset on, the run records planner decisions, graph nodes, and deterministic metacognitive sensors so Baseline and ARTEX-FULL can be compared. Sensors advise; they do not change scope, pacing, or rules. Three identical tool failures pause that intent.
-- **Human-in-the-loop audit and guidance.** With cognition on, the run graph opens a read-only second-planner view: planner trail, validated and unvalidated findings, unexplored surface, and metacognitive signals. Steer, kill, and resume-from-node are drawn as the next HITL contract and stay disabled in this delivery. Starting or resuming a run still goes through the consent dialog.
+- **Human-in-the-loop audit and guidance.** With cognition on, the run graph opens a second-planner view: planner trail, validated and unvalidated findings, unexplored surface, metacognitive signals, and Soundwave's operator conversation. Steer, kill, and resume-from-node go through the same consent dialog as starting or resuming a run.
 
 This fork is installed from a git clone. `https://install.openhack.com` and the archives on [openhackai/OpenHack releases](https://github.com/openhackai/OpenHack/releases) install upstream OpenHack.
 
