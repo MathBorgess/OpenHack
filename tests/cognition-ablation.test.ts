@@ -71,6 +71,9 @@ describe("ARTEX-FULL dashboard ablation", () => {
       report: { experiment: { preset: "artex_full", cognition: true, artex_sha: "abc" } },
       engagement: { experiment: { preset: "baseline", cognition: false } },
     })).toEqual({ preset: "artex_full", cognition: true });
+    expect(experimentOf({
+      engagement: { experiment: { preset: "artex_full", cognition: true } },
+    })).toBeUndefined();
   });
 
   test("execution consent still starts unticked and the run starts only from that dialog", async () => {
@@ -144,7 +147,21 @@ describe("ARTEX-FULL dashboard ablation", () => {
       target_url: "https://staging.example.com",
       mailbox: { token: "ohmb_secret", addresses: ["a@inbox.example"] },
       mailbox_addresses: ["a@inbox.example"],
-    })).toEqual({ target_url: "https://staging.example.com", mailbox_addresses: ["a@inbox.example"] });
+      authorization: { authorized_by: "Acme", reference: "SOW-12", confirmed: true, token: "secret" },
+    })).toEqual({
+      target_url: "https://staging.example.com",
+      mailbox_addresses: ["a@inbox.example"],
+      authorization: { authorized_by: "Acme", reference: "SOW-12", confirmed: true },
+    });
+  });
+
+  test("a later finding event moves a live candidate into its settled bucket", () => {
+    const buckets = findingBuckets([
+      { at: "t1", event: "candidate", title: "Open redirect" },
+      { at: "t2", event: "finding", finding: { title: "Open redirect", validation: "validated" } },
+    ]);
+    expect(buckets.candidate).toEqual([]);
+    expect(buckets.validated).toEqual(["Open redirect"]);
   });
 
   test("planner trail, finding buckets, unexplored surface and signals read the recorded events", () => {

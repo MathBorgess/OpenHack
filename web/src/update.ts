@@ -31,17 +31,18 @@ export async function loadUpdate(check = false): Promise<void> {
   }
 }
 
-async function follow(from: string): Promise<void> {
+async function follow(from: string, instanceId?: string): Promise<void> {
   const deadline = Date.now() + 20 * 60_000;
   while (Date.now() < deadline) {
     await new Promise(resolve => setTimeout(resolve, 1000));
     try {
-      const health = await request<{ version?: string }>("/health", { timeoutMs: 4000 });
+      const health = await request<{ version?: string; instanceId?: string }>("/health", { timeoutMs: 4000 });
       const { update } = await request<UpdateResponse>("/update", { timeoutMs: 4000 });
       set({ view: update });
       if (update.state === "failed") { set({ target: undefined, error: update.error ?? "The update failed." }); return; }
       // The update installs the newest copy at that moment. A clone rebuild can keep the same package version.
-      if (health.version && (health.version !== from || update.state === "installed")) { window.location.reload(); return; }
+      const restarted = !!instanceId && !!health.instanceId && health.instanceId !== instanceId;
+      if (health.version && (health.version !== from || update.state === "installed" || restarted)) { window.location.reload(); return; }
     } catch { /* the dashboard is restarting; keep asking */ }
   }
   set({ target: undefined, error: "The dashboard did not come back after updating. Run openhack in a terminal to start it." });
@@ -53,8 +54,9 @@ export async function installUpdate(): Promise<void> {
   if (!target || state.target) return;
   set({ target, error: undefined });
   try {
+    const before = await request<{ version?: string; instanceId?: string }>("/health", { timeoutMs: 4000 }).catch(() => ({ version: undefined, instanceId: undefined }));
     const { update } = await request<UpdateResponse>("/update/install", { method: "POST", body: "{}" });
     set({ view: update });
-    void follow(update.current);
+    void follow(update.current, before.instanceId);
   } catch (failure) { set({ target: undefined, error: errorMessage(failure) }); }
 }

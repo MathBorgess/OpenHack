@@ -122,6 +122,7 @@ export class Updater {
   private loaded = false;
   private checking?: Promise<boolean>;
   private sourceAvailable = false;
+  private sourceBuildFailed = false;
   private state: UpdateView["state"] = "idle";
   private progress?: number;
   private error?: string;
@@ -199,7 +200,7 @@ export class Updater {
     const branch = (await this.git(["rev-parse", "--abbrev-ref", "HEAD"], root)).trim();
     if (!remote) throw new Error("origin/main is missing.");
     this.latest = remote.slice(0, 7);
-    this.sourceAvailable = branch !== UPDATE_BRANCH || local !== remote;
+    this.sourceAvailable = branch !== UPDATE_BRANCH || local !== remote || this.sourceBuildFailed;
   }
 
   private async installable(): Promise<{ ok: true } | { ok: false; reason: string }> {
@@ -310,10 +311,18 @@ export class Updater {
     if (!root) throw new Error(`This copy is not a git clone. Install it with: ${INSTALL_COMMAND}`);
     if (!this.sourceAvailable) throw new Error("OpenHack is already up to date.");
     this.state = "installing"; this.progress = undefined;
-    await this.git(["checkout", UPDATE_BRANCH], root);
-    await this.git(["pull", "--ff-only", "origin", UPDATE_BRANCH], root);
-    await this.run("bun", ["install", "--frozen-lockfile"], root, 10 * 60_000);
-    await this.run("bun", ["run", "build"], root, 10 * 60_000);
+    const previous = (await this.git(["rev-parse", "HEAD"], root)).trim();
+    try {
+      await this.git(["checkout", UPDATE_BRANCH], root);
+      await this.git(["pull", "--ff-only", "origin", UPDATE_BRANCH], root);
+      await this.run("bun", ["install", "--frozen-lockfile"], root, 10 * 60_000);
+      await this.run("bun", ["run", "build"], root, 10 * 60_000);
+    } catch (error) {
+      this.sourceBuildFailed = true;
+      if (previous) await this.git(["checkout", "--force", previous], root).catch(() => {});
+      throw error;
+    }
+    this.sourceBuildFailed = false;
     this.sourceAvailable = false;
     this.state = this.afterInstall ? "restarting" : "installed";
   }

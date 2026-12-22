@@ -134,6 +134,7 @@ const hash = (token: string) => createHash("sha256").update(token).digest("hex")
 export class Bridge {
   private server?: Bun.Server<void>;
   private readonly sessions = new Map<string, BridgeTarget>();
+  private readonly sessionStops = new Map<string, AbortController>();
   private running = 0;
   private readonly waiting: (() => void)[] = [];
   private readonly options: Required<Omit<BridgeOptions, "createClient">> & Pick<BridgeOptions, "createClient">;
@@ -150,6 +151,7 @@ export class Bridge {
     const token = `ohb_${randomBytes(32).toString("base64url")}`;
     const key = hash(token);
     this.sessions.set(key, target);
+    this.sessionStops.set(key, new AbortController());
     let closed = false;
     return {
       baseUrl: `http://127.0.0.1:${server.port}/v1`,
@@ -157,6 +159,8 @@ export class Bridge {
       close: () => {
         if (closed) return;
         closed = true;
+        this.sessionStops.get(key)?.abort();
+        this.sessionStops.delete(key);
         this.sessions.delete(key);
         if (!this.sessions.size) void this.stop();
       },
@@ -189,12 +193,15 @@ export class Bridge {
       if (!HOSTS.has(url.hostname)) return this.fail(403, "This host name is not allowed.");
       if (request.headers.get("origin")) return this.fail(403, "Browsers are not allowed here.");
       const bearer = /^Bearer (\S+)$/.exec(request.headers.get("authorization") ?? "")?.[1];
-      const target = bearer ? this.sessions.get(hash(bearer)) : undefined;
+      const key = bearer ? hash(bearer) : "";
+      const target = key ? this.sessions.get(key) : undefined;
       if (!target) return this.fail(401, "Unknown or ended pentest key.");
       if (url.pathname !== "/v1/chat/completions" || request.method !== "POST") return this.fail(404, "Only POST /v1/chat/completions is served.");
       const parsed = requestSchema.safeParse(await request.json().catch(() => undefined));
       if (!parsed.success) return this.fail(400, "The request is not a Chat Completions request.");
-      return await this.complete(parsed.data, target, request.signal);
+      const sessionStop = this.sessionStops.get(key)?.signal;
+      const signal = sessionStop ? AbortSignal.any([request.signal, sessionStop]) : request.signal;
+      return await this.complete(parsed.data, target, signal, key);
     } catch (error) {
       if (error instanceof BridgeError) return this.fail(error.status, error.message, error.code);
       // The reason the CLI gave, in a fixed vocabulary: the engine waits out a usage limit and stops on a signed-out login.
@@ -211,7 +218,7 @@ export class Bridge {
     finally { this.running--; this.waiting.shift()?.(); }
   }
 
-  private async complete(body: z.infer<typeof requestSchema>, target: BridgeTarget, signal: AbortSignal): Promise<Response> {
+  private async complete(body: z.infer<typeof requestSchema>, target: BridgeTarget, signal: AbortSignal, sessionKey = ""): Promise<Response> {
     // The engine asks for structured output and, on a 400, sends the schema in the prompt instead.
     if (body.response_format) throw new BridgeError(400, "Structured output is not supported here; describe the JSON in the prompt.", "unsupported_response_format");
     if (body.stream) throw new BridgeError(400, "Streaming is not supported.", "unsupported_stream");
@@ -226,14 +233,17 @@ export class Bridge {
     let calls: { name: string; args: Record<string, unknown> }[] | undefined;
     let usage = { input: 0, output: 0, cached: 0 };
     try {
-      const result = await this.slot(() => client.run({
+      const result = await this.slot(() => {
+        if (sessionKey && !this.sessions.has(sessionKey)) throw new BridgeError(401, "Unknown or ended pentest key.");
+        return client.run({
         name: "pentest", prompt, system, schema: turnResult, signal: linked, steps: 1,
         allowTools, ...(toolSet ? { tools: toolSet } : {}),
         onTool: () => { throw new Error("The bridge hands tool calls back; it never runs them."); },
         handOffTools: handed => { calls = handed; },
         onUsage: (input, output, cached = 0) => { usage = { input, output, cached }; },
         onEvent: () => {},
-      }));
+        });
+      });
       const created = Math.floor(Date.now() / 1000);
       const id = `chatcmpl-${randomBytes(8).toString("hex")}`;
       const stats = { prompt_tokens: usage.input, completion_tokens: usage.output, total_tokens: usage.input + usage.output, prompt_tokens_details: { cached_tokens: usage.cached } };
