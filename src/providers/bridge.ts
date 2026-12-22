@@ -56,7 +56,7 @@ const requestSchema = z.object({
   tools: z.array(z.object({
     type: z.literal("function"),
     function: z.object({ name: z.string(), description: z.string().optional(), parameters: z.record(z.string(), z.unknown()).optional() }).passthrough(),
-  }).passthrough()).max(16).optional(),
+  }).passthrough()).max(32).optional(),
   tool_choice: z.unknown().optional(),
   response_format: z.unknown().optional(),
   stream: z.boolean().optional(),
@@ -75,7 +75,15 @@ function plain(content: Message["content"]): string {
   return "";
 }
 
-/** A strict tool set from the request's function tools: every argument required, a plain string, number or boolean. */
+function primitiveField(schema: Record<string, unknown>): z.ZodType | undefined {
+  if (schema.type === "string") return Array.isArray(schema.enum) && schema.enum.length && schema.enum.every(value => typeof value === "string") ? z.enum(schema.enum as [string, ...string[]]) : z.string();
+  if (schema.type === "integer") return z.number().int();
+  if (schema.type === "number") return z.number();
+  if (schema.type === "boolean") return z.boolean();
+  return undefined;
+}
+
+/** A strict tool set from the request's function tools: every argument required, a plain primitive or array of primitives. */
 export function toolSetFromRequest(tools: NonNullable<z.infer<typeof requestSchema>["tools"]>): ToolSet {
   const specs = tools.map(({ function: fn }) => {
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(fn.name)) throw new BridgeError(400, `Tool name ${JSON.stringify(fn.name.slice(0, 64))} is not supported.`, "unsupported_tool");
@@ -86,12 +94,12 @@ export function toolSetFromRequest(tools: NonNullable<z.infer<typeof requestSche
     for (const [key, schema] of Object.entries(properties)) {
       if (!/^[A-Za-z0-9_]{1,64}$/.test(key) || !required.includes(key)) throw new BridgeError(400, `Tool ${fn.name}: argument ${JSON.stringify(key.slice(0, 64))} must be required with a plain name.`, "unsupported_tool");
       const description = typeof schema.description === "string" ? schema.description.slice(0, 500) : undefined;
-      let field: z.ZodType;
-      if (schema.type === "string") field = Array.isArray(schema.enum) && schema.enum.length && schema.enum.every(value => typeof value === "string") ? z.enum(schema.enum as [string, ...string[]]) : z.string();
-      else if (schema.type === "integer") field = z.number().int();
-      else if (schema.type === "number") field = z.number();
-      else if (schema.type === "boolean") field = z.boolean();
-      else throw new BridgeError(400, `Tool ${fn.name}: argument ${key} must be a string, number or boolean.`, "unsupported_tool");
+      let field = primitiveField(schema);
+      if (!field && schema.type === "array" && schema.items && typeof schema.items === "object") {
+        const item = primitiveField(schema.items as Record<string, unknown>);
+        if (item) field = z.array(item).max(100);
+      }
+      if (!field) throw new BridgeError(400, `Tool ${fn.name}: argument ${key} must be a string, number or boolean, or an array of those.`, "unsupported_tool");
       shape[key] = description ? field.describe(description) : field;
     }
     return { name: fn.name, description: (fn.description ?? "").slice(0, 2000), args: z.object(shape) };

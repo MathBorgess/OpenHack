@@ -86,6 +86,7 @@ export function createToolSet(specs: { name: string; description: string; args: 
     const properties = Object.fromEntries(Object.entries(schema.properties ?? {}).map(([key, value]) => [key, {
       type: value.type,
       ...(Array.isArray(value.enum) ? { enum: value.enum } : {}),
+      ...(value.type === "array" && value.items && typeof value.items === "object" ? { items: value.items } : {}),
       ...(typeof value.description === "string" ? { description: value.description } : {}),
     }]));
     return { name: spec.name, description: spec.description, parameters: { type: "object" as const, properties, required: Object.keys(properties), additionalProperties: false as const } };

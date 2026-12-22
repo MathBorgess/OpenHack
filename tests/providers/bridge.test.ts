@@ -179,6 +179,46 @@ test("the request's tools become a strict tool set, and unsupported shapes are r
   expect(() => toolSetFromRequest([{ type: "function", function: { name: "bad name!", parameters: {} } } as never])).toThrow("not supported");
 });
 
+test("bridge accepts 22 tools including array arguments like intent_debrief", async () => {
+  const debrief = {
+    type: "function",
+    function: {
+      name: "intent_debrief",
+      description: "close the current intent with a structured debrief",
+      parameters: {
+        type: "object",
+        properties: {
+          intent: { type: "string" },
+          falsified_claims: { type: "array", items: { type: "string" } },
+          observed_deltas: { type: "array", items: { type: "string" } },
+          adjacent_pivots: { type: "array", items: { type: "string" } },
+        },
+        required: ["intent", "falsified_claims", "observed_deltas", "adjacent_pivots"],
+        additionalProperties: false,
+      },
+    },
+  };
+  const twentyTwo = [bash, debrief, ...Array.from({ length: 20 }, (_, i) => ({
+    type: "function",
+    function: { name: `tool_${i}`, description: "extra", parameters: { type: "object", properties: {}, required: [], additionalProperties: false } },
+  }))];
+  const set = toolSetFromRequest(twentyTwo as never);
+  expect(set.definitions).toHaveLength(22);
+  expect((set.definitions[1]!.parameters.properties.falsified_claims as Record<string, unknown>).items).toEqual({ type: "string" });
+  expect(set.parse("intent_debrief", { intent: "intent:access", falsified_claims: ["none"], observed_deltas: ["403"], adjacent_pivots: [] }))
+    .toEqual({ intent: "intent:access", falsified_claims: ["none"], observed_deltas: ["403"], adjacent_pivots: [] });
+
+  const { bridge, seen } = fake(options => {
+    options.handOffTools?.([{ name: "intent_debrief", args: { intent: "intent:access", falsified_claims: ["a"], observed_deltas: ["b"], adjacent_pivots: [] } }]);
+  });
+  opened.push(bridge);
+  const session = bridge.open(target);
+  const reply = await ask(session, { ...first, tools: twentyTwo });
+  expect(reply.status).toBe(200);
+  expect(seen[0]!.tools?.definitions).toHaveLength(22);
+  session.close();
+});
+
 test("the conversation keeps the system text apart and carries tool calls and results", () => {
   const { system, prompt } = conversation([
     { role: "system", content: "Rules." }, { role: "developer", content: "More rules." },
