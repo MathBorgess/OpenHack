@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createElement } from "react";
 import { engagementInputSchema } from "../src/shared/pentest";
 import { CognitionChoice, CognitionSummary, ExperimentBadge } from "../web/src/pages/pentests/CognitionPanel";
+import { DEFAULT_NEW_PENTEST_COGNITION } from "../web/src/pages/pentests/NewPentest";
 import { SecondPlanner } from "../web/src/pages/pentests/SecondPlanner";
 import { graphFromEvents, provenanceOf } from "../web/src/pages/pentests/RunGraph";
 import {
@@ -15,14 +16,15 @@ const shown = (node: ReturnType<typeof createElement>) =>
   renderToStaticMarkup(node).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
 
 describe("ARTEX-FULL dashboard ablation", () => {
-  test("the toggle is off by default and writes baseline; on writes artex_full with cognition", () => {
+  test("the toggle maps cleanly between Baseline and Burst Cognition (artex_full), defaulting to Burst Cognition for new pentests", () => {
+    expect(DEFAULT_NEW_PENTEST_COGNITION).toBe(true);
     expect(experimentFromToggle(false)).toEqual({ preset: "baseline", cognition: false });
     expect(experimentFromToggle(true)).toEqual({ preset: "artex_full", cognition: true });
     expect(cognitionEnabled(undefined)).toBe(false);
     expect(cognitionEnabled({ preset: "baseline", cognition: false })).toBe(false);
     expect(cognitionEnabled({ preset: "artex_full", cognition: true })).toBe(true);
     expect(experimentLabel(undefined)).toBe("Baseline");
-    expect(experimentLabel({ preset: "artex_full", cognition: true })).toBe("Aumento cognitivo: ARTEX-FULL");
+    expect(experimentLabel({ preset: "artex_full", cognition: true })).toBe("Burst Cognition");
   });
 
   test("saving without the field still parses, so existing pentests stay baseline", () => {
@@ -42,7 +44,7 @@ describe("ARTEX-FULL dashboard ablation", () => {
 
   test("the summary stays hidden until the toggle is on, then covers every required topic", () => {
     const off = shown(createElement(CognitionChoice, { checked: false, onChange: () => {} }));
-    expect(off).toContain("Aumento cognitivo (ARTEX-FULL)");
+    expect(off).toContain("Burst Cognition");
     expect(off).not.toContain("Intelligent Planner");
     const on = shown(createElement(CognitionChoice, { checked: true, onChange: () => {} }));
     expect(on).toContain("Intelligent Planner");
@@ -69,7 +71,7 @@ describe("ARTEX-FULL dashboard ablation", () => {
 
   test("the run badge and report prefer the experiment block from report.json", () => {
     expect(shown(createElement(ExperimentBadge, { experiment: { preset: "baseline", cognition: false } }))).toBe("Baseline");
-    expect(shown(createElement(ExperimentBadge, { experiment: { preset: "artex_full", cognition: true } }))).toBe("Aumento cognitivo: ARTEX-FULL");
+    expect(shown(createElement(ExperimentBadge, { experiment: { preset: "artex_full", cognition: true } }))).toBe("Burst Cognition");
     expect(experimentOf({
       report: { experiment: { preset: "artex_full", cognition: true, artex_sha: "abc" } },
       engagement: { experiment: { preset: "baseline", cognition: false } },
@@ -83,12 +85,16 @@ describe("ARTEX-FULL dashboard ablation", () => {
     const consent = await Bun.file("web/src/pages/pentests/PentestConsent.tsx").text();
     const created = await Bun.file("web/src/pages/pentests/NewPentest.tsx").text();
     const detail = await Bun.file("web/src/pages/pentests/PentestDetail.tsx").text();
+    const setupNotice = await Bun.file("web/src/pages/pentests/PentestSetup.tsx").text();
     const run = await Bun.file("web/src/pages/pentests/PentestRunPage.tsx").text();
     expect(consent).toContain("useEffect(() => { if (open) setAgreed(false); }, [open]);");
     expect(consent).toContain("disabled={!agreed || !targets.length}");
     expect(created).toContain("PentestConsentDialog");
     expect(created).toContain("setAsking(true)");
     expect(detail).toContain("PentestConsentDialog");
+    expect(detail).toContain("Resume last run");
+    expect(detail).toContain("!setup.model.ok");
+    expect(setupNotice).toContain("Connect a provider");
     expect(run).toContain("PentestConsentDialog");
     expect(created).not.toContain("launch() : advance()");
   });
