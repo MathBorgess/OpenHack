@@ -9,7 +9,7 @@ import { graphFromEvents, provenanceOf } from "../web/src/pages/pentests/RunGrap
 import {
   allowlistProposals, cognitionEnabled, experimentFromToggle, experimentLabel, experimentOf, findingBuckets,
   investigationsByPriority, matchesInvestigationFilter, metacognitiveSignals, plannerTrail,
-  sanitizeActivityText, sanitizeActivityValue, sanitizeSetup, unexploredSurface,
+  sanitizeActivityText, sanitizeActivityValue, sanitizeSetup, soundwaveChatMessages, unexploredSurface,
 } from "../web/src/pages/pentests/cognition";
 
 const shown = (node: ReturnType<typeof createElement>) =>
@@ -242,12 +242,81 @@ describe("ARTEX-FULL dashboard ablation", () => {
     }));
     const text = html.replace(/<[^>]+>/g, " ");
     expect(text).toContain("Allowlist proposals");
-    expect(text).toContain("Approve crt.sh");
+    expect(text).toContain("Allow");
+    expect(text).toContain("Deny");
+    expect(html).toContain('aria-label="Allow crt.sh"');
+    expect(html).toContain('aria-label="Deny crt.sh"');
     expect(text).toContain("transient error");
+
+    // Pending proposals still display Allow/Deny controls (disabled) when inspecting a non-live run.
+    const stoppedHtml = renderToStaticMarkup(createElement(SecondPlanner, {
+      events: baseEvents,
+      live: false,
+    }));
+    expect(stoppedHtml).toContain('aria-label="Allow crt.sh"');
+    expect(stoppedHtml).toContain('aria-label="Deny crt.sh"');
+    expect(stoppedHtml).toContain("disabled");
 
     const source = await Bun.file("web/src/pages/pentests/SecondPlanner.tsx").text();
     expect(source).toContain("setPendingAllowlist(proposal)");
     expect(source.match(/approve_allowlist/g)?.length).toBe(2);
+  });
+
+  test("metacognitive signals explain blocked/unpursued causes, blocked intents show reason, and Soundwave renders an interactive chat", () => {
+    const events = [
+      {
+        at: "t1", event: "graph", op: "node", id: "signal:gate_constant:1", kind: "signal", label: "gate_constant",
+        data: { host: "other.example.com", path: "/api", status: "blocked", count: 6 },
+      },
+      {
+        at: "t2", event: "graph", op: "node", id: "signal:unlocked_chains:1", kind: "signal", label: "unlocked_chains",
+        data: { unpursued_chains: 4 },
+      },
+      {
+        at: "t3", event: "graph", op: "node", id: "intent:inj", kind: "intent", label: "injection",
+        data: { status: "blocked", priority: 8, reason: "fail-loop: repeated curl exit 7" },
+      },
+      {
+        at: "t4", event: "soundwave_chat", id: "h:1", role: "operator", text: "Priorize validar a hipótese de IDOR",
+      },
+      {
+        at: "t5", event: "soundwave_chat", id: "h:1", role: "operator", text: "Priorize validar a hipótese de IDOR", fact: "fact:operator:h:1",
+      },
+      {
+        at: "t6", event: "soundwave_chat", id: "sw:h:1", reply_to: "h:1", role: "soundwave",
+        text: "Registrei diretriz prioritária para o planner validar o IDOR com PoC.",
+        guidance: [{ id: "fact:soundwave:0", label: "Prioritize IDOR validation + PoC" }],
+      },
+    ];
+    const signals = metacognitiveSignals(events);
+    expect(signals).toHaveLength(2);
+    expect(signals[0]?.status).toBe("blocked");
+    expect(signals[0]?.detail).toContain("egress proxy");
+    expect(signals[1]?.detail).toContain("4 unlocked");
+
+    const items = investigationsByPriority(events);
+    expect(items[0]?.blockReason).toBe("fail-loop: repeated curl exit 7");
+
+    const messages = soundwaveChatMessages(events);
+    expect(messages).toHaveLength(2); // h:1 deduplicated cleanly
+    expect(messages[0]).toMatchObject({ role: "operator", text: "Priorize validar a hipótese de IDOR" });
+    expect(messages[1]).toMatchObject({ role: "soundwave" });
+
+    const html = renderToStaticMarkup(createElement(SecondPlanner, {
+      events,
+      selectedId: "intent:inj",
+      live: true,
+      pentestId: "11111111-1111-1111-1111-111111111111",
+      runId: "22222222-2222-2222-2222-222222222222",
+    }));
+    const text = html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+    expect(text).toContain("egress proxy");
+    expect(text).toContain("Blocked reason");
+    expect(text).toContain("fail-loop: repeated curl exit 7");
+    expect(text).toContain("Priorize validar a hipótese de IDOR");
+    expect(text).toContain("Registrei diretriz prioritária");
+    expect(text).toContain("Prioritize IDOR validation + PoC");
+    expect(html).toContain('aria-label="Send message to Soundwave"');
   });
 
   test("investigations are ordered by priority and status with linked debrief/chain counts and graph filters", () => {
