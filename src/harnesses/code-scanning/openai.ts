@@ -4,9 +4,21 @@ import { systemPrompt } from "./prompts";
 import { scanTools, scanToolSet, type ToolSet } from "./tools";
 import { MAX_COMPLETION_BYTES, readJsonLimited } from "../../providers/bounded-json";
 const tools = scanTools.map(tool => ({type: "function", strict: true, ...tool}));
+export interface CliSessionControl {
+  /** Ephemeral per-run directory owned by Bridge so Claude CLI resolves saved sessions consistently. */
+  sessionDir: string;
+  /** Session lifecycle action for this turn. */
+  mode: "create" | "resume" | "fork";
+  /** UUID to create (create) or resume/fork from (resume/fork). */
+  sessionId: string;
+  /** Called only when the CLI completes cleanly (not interrupted by ClaudeSourceRequest). */
+  onSessionConfirmed?: (confirmedId: string) => void;
+}
 export interface AgentOptions<T> {
   name: string; prompt: string; schema: z.ZodType<T>; signal: AbortSignal; steps: number;
   allowTools?: boolean;
+  /** Optional incremental CLI session control (used by the pentest Claude Code bridge for resume/fork caching). */
+  cliSession?: CliSessionControl;
   /** The tools the agent may call; the scan's read-only source tools when omitted. */
   tools?: ToolSet;
   /**

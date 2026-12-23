@@ -1,7 +1,10 @@
 import { SubscriptionFailure, SubscriptionLimitError } from "./cli-failure";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import { z } from "zod";
-import type { AgentClient, ReasoningEffort } from "../harnesses/code-scanning/openai";
+import type { AgentClient, CliSessionControl, ReasoningEffort } from "../harnesses/code-scanning/openai";
 import { createToolSet, type ToolSet } from "../harnesses/code-scanning/tools";
 import { ClaudeCodeClient, CodexClient } from "./subscription";
 
@@ -40,6 +43,10 @@ export interface BridgeOptions {
   /** One turn's limit, in milliseconds. */
   turnTimeoutMs?: number;
   maxBodyBytes?: number;
+  /** Enable ephemeral incremental `--resume` / `--fork-session` for Claude Code CLI runs (default true). */
+  enableClaudeSessions?: boolean;
+  /** Minimum shared-prefix length before warming a cross-worker fork seed session (default 1000 chars). */
+  minSeedPrefixChars?: number;
 }
 
 const HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "host.docker.internal"]);
@@ -60,8 +67,31 @@ const requestSchema = z.object({
   tool_choice: z.unknown().optional(),
   response_format: z.unknown().optional(),
   stream: z.boolean().optional(),
+  reasoning_effort: z.string().optional(),
+  reasoning: z.object({ effort: z.string().optional() }).passthrough().optional(),
+  prompt_cache_key: z.string().max(256).optional(),
 }).passthrough();
 type Message = z.infer<typeof message>;
+
+const REASONING_RANK: Record<ReasoningEffort, number> = { none: 0, minimal: 0, low: 1, medium: 2, high: 3, xhigh: 4 };
+
+/** Resolve per-request reasoning effort, never exceeding the user's configured run ceiling. */
+export function resolveTurnReasoning(
+  requested: string | undefined,
+  ceiling: ReasoningEffort | undefined,
+): ReasoningEffort | undefined {
+  if (!requested) return ceiling;
+  const raw = requested.trim().toLowerCase();
+  const normalized: ReasoningEffort | undefined =
+    raw === "none" || raw === "minimal" || raw === "low" ? "low"
+      : raw === "medium" ? "medium"
+      : raw === "high" ? "high"
+      : raw === "xhigh" || raw === "max" ? "xhigh"
+      : undefined;
+  if (!normalized) return ceiling;
+  if (!ceiling) return normalized;
+  return REASONING_RANK[normalized] <= REASONING_RANK[ceiling] ? normalized : ceiling;
+}
 
 const turnResult = z.object({ text: z.string() }).strict();
 
@@ -105,6 +135,7 @@ export function toolSetFromRequest(tools: NonNullable<z.infer<typeof requestSche
     return { name: fn.name, description: (fn.description ?? "").slice(0, 2000), args: z.object(shape) };
   });
   if (!specs.length) throw new BridgeError(400, "No tools were given.", "unsupported_tool");
+  specs.sort((a, b) => a.name.localeCompare(b.name));
   return createToolSet(specs);
 }
 
@@ -117,7 +148,122 @@ export function looksRefused(answer: string): boolean {
   return /^\s*(?:i\s*(?:'|’)?m\s+(?:sorry|unable|not able)|i\s+(?:can(?:'|’)?t|cannot|can not|won(?:'|’)?t|will not|am unable|must decline)|sorry,|unfortunately,? i|i(?:'|’)?m not (?:going|comfortable)|as an ai)/i.test(answer.slice(0, 200));
 }
 
-/** The conversation for the CLI: the system text apart, the rest as compact JSON. */
+export const WORKER_TAIL_MARKER = "<!-- openhack:worker-tail -->";
+
+function formatCliBlocks(messages: Message[]): string[] {
+  const blocks: string[] = [];
+  for (const item of messages) {
+    if (item.role === "system" || item.role === "developer") continue;
+    if (item.role === "tool") {
+      const id = item.tool_call_id ?? "";
+      blocks.push(`[tool ${id}]\n${plain(item.content)}`);
+      continue;
+    }
+    const role = item.role === "assistant" ? "assistant" : "user";
+    const parts: string[] = [];
+    const text = plain(item.content);
+    if (text) parts.push(text);
+    const calls = (item.tool_calls ?? []).map(call => {
+      let args: unknown = {};
+      try { args = JSON.parse(call.function.arguments || "{}"); } catch { args = { unparsed: call.function.arguments }; }
+      return { id: call.id, name: call.function.name, args };
+    });
+    if (calls.length) parts.push(`tool_calls: ${JSON.stringify(calls)}`);
+    blocks.push(`[${role}]\n${parts.join("\n")}`);
+  }
+  return blocks;
+}
+
+/**
+ * Plain-text delimited conversation format for CLI subscription runs.
+ * Avoids double JSON.stringify escaping of bash/HTTP/JSON tool outputs (~2x fewer BPE tokens)
+ * while keeping the prefix of earlier turns byte-for-byte identical for prompt caching.
+ */
+export function conversationForCli(messages: Message[]): { system: string; prompt: string } {
+  const system: string[] = [];
+  for (const item of messages) {
+    if (item.role === "system" || item.role === "developer") {
+      const text = plain(item.content);
+      if (text) system.push(text);
+    }
+  }
+  const blocks = formatCliBlocks(messages);
+  return {
+    system: system.join("\n\n") || "You are a helpful assistant.",
+    prompt: `Conversation so far (newest last). Continue as the assistant: call a tool or write the reply.\n\n${blocks.join("\n\n---\n\n")}`,
+  };
+}
+
+/** Format only the newly appended tool/user messages for an incremental `--resume` CLI turn. */
+export function conversationDeltaForCli(messages: Message[]): string {
+  const blocks = formatCliBlocks(messages);
+  return `New turn updates (continue the ongoing session as the assistant: call a tool or write the reply).\n\n${blocks.join("\n\n---\n\n")}`;
+}
+
+/** Split a Turn-1 worker message into its shared cross-worker prefix and worker-specific tail for `--fork-session`. */
+export function splitSharedWorkerPrompt(
+  nonSystem: Message[],
+  minPrefixChars = 1000,
+): { sharedPrefix: string; workerTail: string } | null {
+  if (nonSystem.length !== 1 || nonSystem[0]?.role !== "user") return null;
+  const full = plain(nonSystem[0].content);
+  const idx = full.indexOf(WORKER_TAIL_MARKER);
+  if (idx < 0) return null;
+  const sharedPrefix = full.slice(0, idx).trim();
+  const workerTail = full.slice(idx + WORKER_TAIL_MARKER.length).trim();
+  if (sharedPrefix.length < minPrefixChars || !workerTail) return null;
+  return { sharedPrefix, workerTail };
+}
+
+function messageFingerprint(item: Message): string {
+  return hash(JSON.stringify({
+    role: item.role,
+    content: plain(item.content),
+    tool_call_id: item.tool_call_id ?? "",
+    tool_calls: (item.tool_calls ?? []).map(call => ({
+      id: call.id,
+      name: call.function.name,
+      arguments: call.function.arguments ?? "{}",
+    })),
+  }));
+}
+
+function toolSignature(toolSet: ToolSet | undefined, allowTools: boolean): string {
+  return hash(JSON.stringify({ allowTools, definitions: toolSet?.definitions ?? [] }));
+}
+
+function cleanupClaudeSessionDir(sessionDir: string): void {
+  const base = basename(sessionDir);
+  try { rmSync(sessionDir, { recursive: true, force: true }); } catch { /* Best-effort ephemeral cleanup. */ }
+  // Also prune the ephemeral project folder Claude Code wrote under ~/.claude/projects/
+  // strictly scoped to our random `openhack-bridge-*` token so user projects are never touched.
+  if (!/^openhack-bridge-[A-Za-z0-9_-]+$/.test(base)) return;
+  try {
+    const projectsDir = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "projects");
+    for (const entry of readdirSync(projectsDir)) {
+      if (entry.endsWith(base)) {
+        rmSync(join(projectsDir, entry), { recursive: true, force: true });
+      }
+    }
+  } catch { /* No persisted session folder to prune. */ }
+}
+
+interface TrackedClaudeSession {
+  sessionId: string;
+  prefixHash: string;
+  sentMessageHashes: string[];
+  busy: boolean;
+  lastUsedAt: number;
+}
+
+interface ClaudeSessionPool {
+  sessionDir: string;
+  tracked: Map<string, TrackedClaudeSession>;
+  seeds: Map<string, Promise<string | null>>;
+}
+
+const MAX_TRACKED_SESSIONS = 64;
+type CacheMode = "resume" | "fork" | "create" | "single-shot";
 export function conversation(messages: Message[]): { system: string; prompt: string } {
   const system: string[] = [];
   const turns: unknown[] = [];
@@ -143,15 +289,167 @@ export class Bridge {
   private server?: Bun.Server<void>;
   private readonly sessions = new Map<string, BridgeTarget>();
   private readonly sessionStops = new Map<string, AbortController>();
+  private readonly claudePools = new Map<string, ClaudeSessionPool>();
+  private claudeSessionsSupported = true;
   private running = 0;
   private readonly waiting: (() => void)[] = [];
   private readonly options: Required<Omit<BridgeOptions, "createClient">> & Pick<BridgeOptions, "createClient">;
 
   constructor(options: BridgeOptions = {}) {
-    this.options = { maxConcurrent: 4, turnTimeoutMs: 10 * 60_000, maxBodyBytes: 16 * 1024 * 1024, ...options };
+    this.options = {
+      maxConcurrent: 4,
+      turnTimeoutMs: 10 * 60_000,
+      maxBodyBytes: 16 * 1024 * 1024,
+      enableClaudeSessions: true,
+      minSeedPrefixChars: 1000,
+      ...options,
+    };
   }
 
   get active(): number { return this.sessions.size; }
+
+  private ensureClaudePool(sessionKey: string): ClaudeSessionPool {
+    let pool = this.claudePools.get(sessionKey);
+    if (!pool) {
+      pool = {
+        sessionDir: mkdtempSync(join(tmpdir(), "openhack-bridge-")),
+        tracked: new Map(),
+        seeds: new Map(),
+      };
+      this.claudePools.set(sessionKey, pool);
+    }
+    return pool;
+  }
+
+  private destroyClaudePool(sessionKey: string): void {
+    const pool = this.claudePools.get(sessionKey);
+    if (!pool) return;
+    this.claudePools.delete(sessionKey);
+    pool.tracked.clear();
+    pool.seeds.clear();
+    cleanupClaudeSessionDir(pool.sessionDir);
+  }
+
+  private rememberTrackedSession(pool: ClaudeSessionPool, sessionId: string, prefixHash: string, sentMessageHashes: string[]): void {
+    pool.tracked.set(sessionId, { sessionId, prefixHash, sentMessageHashes, busy: false, lastUsedAt: Date.now() });
+    while (pool.tracked.size > MAX_TRACKED_SESSIONS) {
+      let oldestKey: string | undefined;
+      let oldestAt = Infinity;
+      for (const [key, item] of pool.tracked) {
+        if (!item.busy && item.lastUsedAt < oldestAt) {
+          oldestAt = item.lastUsedAt;
+          oldestKey = key;
+        }
+      }
+      if (!oldestKey) break;
+      pool.tracked.delete(oldestKey);
+    }
+  }
+
+  private findResumeMatch(
+    pool: ClaudeSessionPool,
+    prefixHash: string,
+    nonSystem: Message[],
+    fingerprints: string[],
+  ): { tracked: TrackedClaudeSession; delta: Message[] } | null {
+    let best: { tracked: TrackedClaudeSession; delta: Message[] } | null = null;
+    for (const candidate of pool.tracked.values()) {
+      if (candidate.busy || candidate.prefixHash !== prefixHash) continue;
+      const n = candidate.sentMessageHashes.length;
+      if (n === 0 || nonSystem.length <= n + 1) continue;
+      if (nonSystem[n]?.role !== "assistant") continue;
+      let matches = true;
+      for (let i = 0; i < n; i++) {
+        if (fingerprints[i] !== candidate.sentMessageHashes[i]) { matches = false; break; }
+      }
+      if (!matches) continue;
+      const delta = nonSystem.slice(n + 1);
+      if (!delta.length) continue;
+      if (!best || n > best.tracked.sentMessageHashes.length) {
+        best = { tracked: candidate, delta };
+      }
+    }
+    return best;
+  }
+
+  private isNonFallbackError(error: unknown, signal: AbortSignal): boolean {
+    if (signal.aborted) return true;
+    if (error instanceof SubscriptionLimitError) return true;
+    if (error instanceof SubscriptionFailure && error.kind === "signed-out") return true;
+    if (error instanceof BridgeError) return true;
+    return false;
+  }
+
+  private makeClient(effectiveTarget: BridgeTarget): AgentClient {
+    return this.options.createClient?.(effectiveTarget)
+      ?? (effectiveTarget.provider === "codex"
+        ? new CodexClient(effectiveTarget.model, effectiveTarget.reasoning, effectiveTarget.cyberAccess ? { cyberAccessProgram: effectiveTarget.cyberAccess } : {})
+        : new ClaudeCodeClient(effectiveTarget.model, effectiveTarget.reasoning));
+  }
+
+  private async ensureSeedSession(
+    pool: ClaudeSessionPool,
+    effectiveTarget: BridgeTarget,
+    system: string,
+    toolSet: ToolSet | undefined,
+    allowTools: boolean,
+    prefixHash: string,
+    sharedPrefix: string,
+    signal: AbortSignal,
+    sessionKey: string,
+  ): Promise<string | null> {
+    const seedKey = hash(`${prefixHash}\0${sharedPrefix}`);
+    const existing = pool.seeds.get(seedKey);
+    if (existing) return existing;
+    const promise = (async (): Promise<string | null> => {
+      const seedId = randomUUID();
+      let confirmedSeedId: string | undefined;
+      let handedTools = false;
+      // Warm with low effort using the exact same system + tools so Anthropic caches [tools -> system -> sharedPrefix].
+      const seedReasoning = resolveTurnReasoning("low", effectiveTarget.reasoning);
+      const seedTarget: BridgeTarget = seedReasoning ? { ...effectiveTarget, reasoning: seedReasoning } : effectiveTarget;
+      const client = this.makeClient(seedTarget);
+      const seedPrompt = `${sharedPrefix}\n\n[coordinator]\nShared engagement context loaded. Acknowledge immediately with StructuredOutput response.kind="result" and {"text":"READY"}. Do not call any tools yet; your worker assignment arrives in the next turn.`;
+      try {
+        await this.slot(() => {
+          if (sessionKey && !this.sessions.has(sessionKey)) throw new BridgeError(401, "Unknown or ended pentest key.");
+          return client.run({
+            name: "pentest-seed",
+            prompt: seedPrompt,
+            system,
+            schema: turnResult,
+            signal,
+            steps: 1,
+            allowTools,
+            ...(toolSet ? { tools: toolSet } : {}),
+            cliSession: {
+              sessionDir: pool.sessionDir,
+              mode: "create",
+              sessionId: seedId,
+              onSessionConfirmed: id => { confirmedSeedId = id; },
+            },
+            onTool: () => { throw new Error("The bridge hands tool calls back; it never runs them."); },
+            handOffTools: () => { handedTools = true; },
+            onUsage: () => {},
+            onEvent: () => {},
+          });
+        });
+      } catch (error) {
+        if (error instanceof Error && /unsupported|unrecognized option|unknown option/i.test(error.message)) {
+          this.claudeSessionsSupported = false;
+        }
+        pool.seeds.delete(seedKey);
+        return null;
+      }
+      if (handedTools || !confirmedSeedId) {
+        pool.seeds.delete(seedKey);
+        return null;
+      }
+      return confirmedSeedId;
+    })();
+    pool.seeds.set(seedKey, promise);
+    return promise;
+  }
 
   /** Opens a session for one pentest run: its URL and key, valid until `close()`. */
   open(target: BridgeTarget): BridgeSession {
@@ -170,6 +468,7 @@ export class Bridge {
         this.sessionStops.get(key)?.abort();
         this.sessionStops.delete(key);
         this.sessions.delete(key);
+        this.destroyClaudePool(key);
         if (!this.sessions.size) void this.stop();
       },
     };
@@ -179,6 +478,9 @@ export class Bridge {
     const server = this.server;
     this.server = undefined;
     this.sessions.clear();
+    for (const key of Array.from(this.claudePools.keys())) {
+      this.destroyClaudePool(key);
+    }
     await server?.stop(true);
   }
 
@@ -232,40 +534,151 @@ export class Bridge {
     if (body.stream) throw new BridgeError(400, "Streaming is not supported.", "unsupported_stream");
     const toolSet = body.tools?.length ? toolSetFromRequest(body.tools) : undefined;
     const allowTools = !!toolSet && body.tool_choice !== "none";
-    const { system, prompt } = conversation(body.messages);
+    const { system, prompt } = conversationForCli(body.messages);
     const firstTurn = !body.messages.some(item => item.role === "tool" || item.tool_calls?.length);
-    const client = this.options.createClient?.(target) ?? (target.provider === "codex" ? new CodexClient(target.model, target.reasoning, target.cyberAccess ? { cyberAccessProgram: target.cyberAccess } : {}) : new ClaudeCodeClient(target.model, target.reasoning));
+    const requestedReasoning = body.reasoning_effort ?? body.reasoning?.effort;
+    const turnReasoning = resolveTurnReasoning(requestedReasoning, target.reasoning);
+    const effectiveTarget: BridgeTarget = turnReasoning ? { ...target, reasoning: turnReasoning } : target;
     const stop = new AbortController();
     const timer = setTimeout(() => stop.abort(new Error("The subscription did not answer in time.")), this.options.turnTimeoutMs);
     const linked = AbortSignal.any([signal, stop.signal]);
-    let calls: { name: string; args: Record<string, unknown> }[] | undefined;
-    let usage = { input: 0, output: 0, cached: 0 };
-    try {
+    const useClaudeSessions = effectiveTarget.provider === "claude-code" && this.options.enableClaudeSessions && this.claudeSessionsSupported && !!sessionKey;
+    const nonSystem = body.messages.filter(item => item.role !== "system" && item.role !== "developer");
+    const fingerprints = useClaudeSessions ? nonSystem.map(messageFingerprint) : [];
+    const prefixHash = useClaudeSessions ? hash(`${system}\0${toolSignature(toolSet, allowTools)}`) : "";
+
+    const executeTurn = async (turnPrompt: string, cliSession?: CliSessionControl) => {
+      const client = this.makeClient(effectiveTarget);
+      let calls: { name: string; args: Record<string, unknown> }[] | undefined;
+      let usage = { input: 0, output: 0, cached: 0 };
       const result = await this.slot(() => {
         if (sessionKey && !this.sessions.has(sessionKey)) throw new BridgeError(401, "Unknown or ended pentest key.");
         return client.run({
-        name: "pentest", prompt, system, schema: turnResult, signal: linked, steps: 1,
-        allowTools, ...(toolSet ? { tools: toolSet } : {}),
-        onTool: () => { throw new Error("The bridge hands tool calls back; it never runs them."); },
-        handOffTools: handed => { calls = handed; },
-        onUsage: (input, output, cached = 0) => { usage = { input, output, cached }; },
-        onEvent: () => {},
+          name: "pentest", prompt: turnPrompt, system, schema: turnResult, signal: linked, steps: 1,
+          allowTools, ...(toolSet ? { tools: toolSet } : {}),
+          ...(cliSession ? { cliSession } : {}),
+          onTool: () => { throw new Error("The bridge hands tool calls back; it never runs them."); },
+          handOffTools: handed => { calls = handed; },
+          onUsage: (input, output, cached = 0) => { usage = { input, output, cached }; },
+          onEvent: () => {},
         });
       });
+      return { result, calls, usage };
+    };
+
+    let cacheMode: CacheMode = "single-shot";
+    try {
+      let turnOut: { result: unknown; calls?: { name: string; args: Record<string, unknown> }[]; usage: { input: number; output: number; cached: number } } | undefined;
+      if (useClaudeSessions) {
+        const pool = this.ensureClaudePool(sessionKey);
+        const resumeMatch = this.findResumeMatch(pool, prefixHash, nonSystem, fingerprints);
+        if (resumeMatch) {
+          resumeMatch.tracked.busy = true;
+          let confirmedId: string | undefined;
+          try {
+            turnOut = await executeTurn(conversationDeltaForCli(resumeMatch.delta), {
+              sessionDir: pool.sessionDir,
+              mode: "resume",
+              sessionId: resumeMatch.tracked.sessionId,
+              onSessionConfirmed: id => { confirmedId = id; },
+            });
+            if (confirmedId) {
+              if (confirmedId !== resumeMatch.tracked.sessionId) {
+                pool.tracked.delete(resumeMatch.tracked.sessionId);
+              }
+              this.rememberTrackedSession(pool, confirmedId, prefixHash, fingerprints);
+              cacheMode = "resume";
+            } else {
+              // Interrupted turn (e.g., ClaudeSourceRequest) — evict stale session; turn still succeeds.
+              pool.tracked.delete(resumeMatch.tracked.sessionId);
+              cacheMode = "single-shot";
+            }
+          } catch (error) {
+            pool.tracked.delete(resumeMatch.tracked.sessionId);
+            if (this.isNonFallbackError(error, linked)) throw error;
+            // Transparent single-shot fallback if `--resume` fails.
+            turnOut = undefined;
+          }
+        } else {
+          const split = firstTurn && allowTools ? splitSharedWorkerPrompt(nonSystem, this.options.minSeedPrefixChars) : null;
+          let seeded = false;
+          if (split) {
+            const seedId = await this.ensureSeedSession(
+              pool, effectiveTarget, system, toolSet, allowTools, prefixHash, split.sharedPrefix, linked, sessionKey,
+            );
+            if (seedId) {
+              let confirmedForkId: string | undefined;
+              const forkPrompt = `Worker assignment for this forked session (continue as the assistant: call a tool or write the reply).\n\n[user]\n${split.workerTail}`;
+              try {
+                turnOut = await executeTurn(forkPrompt, {
+                  sessionDir: pool.sessionDir,
+                  mode: "fork",
+                  sessionId: seedId,
+                  onSessionConfirmed: id => { confirmedForkId = id; },
+                });
+                seeded = true;
+                if (confirmedForkId && confirmedForkId !== seedId) {
+                  this.rememberTrackedSession(pool, confirmedForkId, prefixHash, fingerprints);
+                  cacheMode = "fork";
+                } else {
+                  cacheMode = confirmedForkId ? "fork" : "single-shot";
+                }
+              } catch (error) {
+                pool.seeds.delete(hash(`${prefixHash}\0${split.sharedPrefix}`));
+                if (this.isNonFallbackError(error, linked)) throw error;
+                turnOut = undefined;
+              }
+            }
+          }
+          if (!seeded && !turnOut && this.claudeSessionsSupported) {
+            const createdId = randomUUID();
+            let confirmedCreateId: string | undefined;
+            try {
+              turnOut = await executeTurn(prompt, {
+                sessionDir: pool.sessionDir,
+                mode: "create",
+                sessionId: createdId,
+                onSessionConfirmed: id => { confirmedCreateId = id; },
+              });
+              if (confirmedCreateId) {
+                this.rememberTrackedSession(pool, confirmedCreateId, prefixHash, fingerprints);
+                cacheMode = "create";
+              }
+            } catch (error) {
+              if (this.isNonFallbackError(error, linked)) throw error;
+              if (error instanceof Error && /unsupported|unrecognized option|unknown option/i.test(error.message)) {
+                this.claudeSessionsSupported = false;
+              }
+              turnOut = undefined;
+            }
+          }
+        }
+      }
+      if (!turnOut) {
+        cacheMode = "single-shot";
+        turnOut = await executeTurn(prompt);
+      }
+      const { result, calls, usage } = turnOut;
       const created = Math.floor(Date.now() / 1000);
       const id = `chatcmpl-${randomBytes(8).toString("hex")}`;
       // Interrupted native-tool handoffs (ClaudeSourceRequest) terminate the CLI before its final
-      // usage event; fall back to a conservative char-based estimate so the engine's context budget
-      // and compaction still see real prompt pressure instead of 0.
+      // usage event; calibrate the fallback estimate conservatively (3.2 chars/token for code/HTTP
+      // + CLI schema/framing overhead) so the engine's ContextBudget sees real prompt pressure.
       const toolChars = toolSet ? JSON.stringify(toolSet.definitions).length : 0;
+      const cliFramingTokens = effectiveTarget.provider === "claude-code" ? 3500 : 800;
       const effectiveUsage = usage.input > 0
         ? usage
         : {
-          input: Math.max(1, Math.ceil((system.length + prompt.length + toolChars) / 4)),
-          output: calls?.length ? Math.max(1, Math.ceil(JSON.stringify(calls).length / 4)) : 0,
+          input: Math.max(1, cliFramingTokens + Math.ceil((system.length + prompt.length + toolChars) / 3.2)),
+          output: calls?.length ? Math.max(1, Math.ceil(JSON.stringify(calls).length / 3.2)) : 0,
           cached: 0,
         };
-      const stats = { prompt_tokens: effectiveUsage.input, completion_tokens: effectiveUsage.output, total_tokens: effectiveUsage.input + effectiveUsage.output, prompt_tokens_details: { cached_tokens: effectiveUsage.cached } };
+      const stats = {
+        prompt_tokens: effectiveUsage.input,
+        completion_tokens: effectiveUsage.output,
+        total_tokens: effectiveUsage.input + effectiveUsage.output,
+        prompt_tokens_details: { cached_tokens: effectiveUsage.cached, cache_mode: cacheMode },
+      };
       if (calls?.length) {
         const toolCalls = calls.map((call, index) => ({ id: `call_${randomBytes(6).toString("hex")}_${index}`, type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) } }));
         return Response.json({ id, object: "chat.completion", created, model: target.model, choices: [{ index: 0, finish_reason: "tool_calls", message: { role: "assistant", content: null, tool_calls: toolCalls } }], usage: stats });

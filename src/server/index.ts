@@ -64,8 +64,15 @@ class HttpError extends Error {
 const resumeSchema = z.object({ steps: z.number().int().min(1).max(30).optional() }).strict();
 const credentialSchema = z.object({ key: z.string().trim().min(1).max(8192).regex(/^[^\s\u0000-\u001f\u007f]+$/) }).strict();
 const emptyBodySchema = z.object({}).strict();
-/** Starting a pentest run: nothing, or the model to run it on instead (a retry after a refusal). */
-const startRunSchema = z.object({ model: z.object({ provider: z.string().trim().min(1).max(200), name: z.string().trim().min(1).max(200) }).strict().optional() }).strict();
+/** Starting a pentest run: nothing, or a model swap and/or per-intent turn cap override. */
+const startRunSchema = z.object({
+  model: z.object({ provider: z.string().trim().min(1).max(200), name: z.string().trim().min(1).max(200) }).strict().optional(),
+  maxTurns: z.number().int().min(0).max(200).optional(),
+}).strict();
+/** Resuming a pentest run: nothing, or an optional per-intent turn cap override. */
+const resumeRunSchema = z.object({
+  maxTurns: z.number().int().min(0).max(200).optional(),
+}).strict();
 const soundwaveAnswerSchema = z.object({ id: z.string().trim().min(3).max(40), answer: z.string().trim().min(1).max(500) }).strict();
 const hitlCommandSchema = z.object({
   action: z.enum(["steer", "kill", "resume", "message", "approve_allowlist", "reject_allowlist"]),
@@ -343,8 +350,9 @@ export function startDashboard(options: DashboardOptions): Bun.Server<void> {
             }
             if (runId && !action && method === "GET") return json({ run: await pentests.getRun(id, runId) });
             if (runId && action === "resume" && method === "POST") {
-              if (!emptyBodySchema.safeParse(await body(request)).success) throw new HttpError(400, "Resuming a pentest expects an empty JSON object.");
-              return json({ run: await pentests.resumeRun(id, runId) }, 202);
+              const resumed = resumeRunSchema.safeParse(await body(request));
+              if (!resumed.success) throw new HttpError(400, "Resuming a pentest expects an empty JSON object or a maxTurns override.");
+              return json({ run: await pentests.resumeRun(id, runId, resumed.data) }, 202);
             }
             if (runId && action === "cancel" && method === "POST") {
               if (!emptyBodySchema.safeParse(await body(request)).success) throw new HttpError(400, "Stopping a pentest expects an empty JSON object.");

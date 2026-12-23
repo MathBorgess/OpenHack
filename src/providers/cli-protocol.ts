@@ -137,11 +137,14 @@ export function createClaudeProtocolMonitor(toolSet: ToolSet = scanToolSet): (li
   };
 }
 
-export interface CliAnswer<T> { envelope: Envelope<T>; input: number; output: number; cached: number }
+export interface CliAnswer<T> { envelope: Envelope<T>; input: number; output: number; cached: number; sessionId?: string }
 export function parseAnswer<T>(provider: "codex" | "claude", output: string, taskSchema: z.ZodType<T>, onUsage?: (input: number, output: number, cached: number) => void, toolSet: ToolSet = scanToolSet): CliAnswer<T> {
   const events = output.split(/\r?\n/).filter(line => line.trim()).map(line => { inspectEvent(provider, line); return parsed(line)!; });
-  let text: string | undefined, structured: unknown, input = 0, tokens = 0, cached = 0, completed = false;
+  let text: string | undefined, structured: unknown, sessionId: string | undefined, input = 0, tokens = 0, cached = 0, completed = false;
   for (const event of events) {
+    if (provider === "claude" && typeof event.session_id === "string" && event.session_id.trim()) {
+      sessionId = event.session_id.trim();
+    }
     if (provider === "codex") {
       const item = record(event.item);
       if (event.type === "item.completed" && item?.type === "agent_message" && typeof item.text === "string") text = item.text;
@@ -171,7 +174,7 @@ export function parseAnswer<T>(provider: "codex" | "claude", output: string, tas
   const envelope: Envelope<T> = response.kind === "tools"
     ? {toolCalls: response.toolCalls, result: null}
     : {toolCalls: [], result: response.result};
-  return {envelope, input, output: tokens, cached};
+  return {envelope, input, output: tokens, cached, ...(sessionId ? {sessionId} : {})};
 }
 
 /** Only schema-owned field names, indices, and Zod codes; never expected/received values or messages. */

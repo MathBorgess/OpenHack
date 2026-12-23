@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import type { AgentClient, AgentOptions, ReasoningEffort } from "../harnesses/code-scanning/openai";
+import type { AgentClient, AgentOptions, CliSessionControl, ReasoningEffort } from "../harnesses/code-scanning/openai";
 import { systemPrompt } from "../harnesses/code-scanning/prompts";
 import { scanTools, scanToolSet } from "../harnesses/code-scanning/tools";
 import { classifyCliFailure } from "./cli-failure";
@@ -54,7 +54,7 @@ abstract class SubscriptionClient implements AgentClient {
     if (!model.trim() || model.length > 200) throw new Error("Select a valid subscription model.");
     this.runner = options.runner ?? runCli;
   }
-  protected abstract args(schemaFile: string, schema: string, instructionsFile: string, readiness: SubscriptionReadiness, instructions: string): string[];
+  protected abstract args(schemaFile: string, schema: string, instructionsFile: string, readiness: SubscriptionReadiness, instructions: string, cliSession?: CliSessionControl): string[];
   async run<T>(options: AgentOptions<T>): Promise<T> {
     const allowTools = options.allowTools !== false;
     options.signal.throwIfAborted();
@@ -93,9 +93,19 @@ abstract class SubscriptionClient implements AgentClient {
         : this.provider === "claude"
         ? "The only native tool you may invoke is StructuredOutput. Use StructuredOutput only to submit the response envelope described below. The names read_file, list_files, search, and graph_neighbors are NOT native tools: they are JSON data values for entries in the envelope's toolCalls array. Never invoke those names as native tool calls. To request source, submit StructuredOutput with response.kind=tools and response.toolCalls containing the desired request, then finish this invocation. OpenHack will execute the request through its snapshot and supply the result in a later invocation. You cannot receive source by invoking a native read_file tool."
         : "Do not use any native CLI tools.";
+      const compactToolSummary = toolSet.definitions
+        .map(tool => {
+          const props = (tool.parameters as { properties?: Record<string, unknown> } | undefined)?.properties ?? {};
+          const keys = Object.keys(props).join(", ");
+          const desc = (tool.description ?? "").replace(/\s+/g, " ").trim().slice(0, 110);
+          return `- ${tool.name}(${keys})${desc ? `: ${desc}` : ""}`;
+        })
+        .join("\n");
       const sourceProtocol = custom
         ? allowTools
-          ? `Call a tool with {"response":{"kind":"tools","toolCalls":[{"name":"<tool name>","args":{}}]}}, giving args every required field. Never encode args as a JSON string. Available tools: ${JSON.stringify(toolSet.definitions)}${this.provider === "claude" ? "\nIn every round, submit your response with StructuredOutput; never call a tool name as a native tool." : ""}`
+          ? this.provider === "claude"
+            ? `Call a tool with {"response":{"kind":"tools","toolCalls":[{"name":"<tool name>","args":{}}]}}, giving args every required field defined in the StructuredOutput JSON schema. Never encode args as a JSON string.\nAvailable tools:\n${compactToolSummary}\nIn every round, submit your response with StructuredOutput; never call a tool name as a native tool.`
+            : `Call a tool with {"response":{"kind":"tools","toolCalls":[{"name":"<tool name>","args":{}}]}}, giving args every required field. Never encode args as a JSON string. Available tools: ${JSON.stringify(toolSet.definitions)}`
           : "No tool calls are available for this turn. Return a result."
         : allowTools
         ? `Request source with {"response":{"kind":"tools","toolCalls":[{"name":"read_file","args":{"path":"src/app.ts","start":1}}]}}. Each tool request needs a name and typed args object with every required field. Never encode args as a JSON string. Available read-only source tools: ${JSON.stringify(scanTools)}${this.provider === "claude" ? "\nIn every round, submit your response with StructuredOutput. When requesting read_file or another source operation, put the request in that StructuredOutput payload under response.kind=tools; never call the source operation as a native tool." : ""}`
@@ -107,6 +117,7 @@ abstract class SubscriptionClient implements AgentClient {
       await writeFile(instructionsFile, instructions, {mode: 0o600});
       const transcript: unknown[] = [{role: "task", content: options.prompt, resultSchema: z.toJSONSchema(options.schema)}];
       const handOff = !!options.handOffTools;
+      const correctionNotes: string[] = [];
       const maxStep = handOff ? Math.max(options.steps, 2) : options.steps;
       let corrections = 0;
       for (let step = 0; step <= maxStep; step++) {
@@ -125,11 +136,21 @@ abstract class SubscriptionClient implements AgentClient {
           : custom
             ? `${options.steps - step} tool rounds remain. ${step === options.steps ? "Return your final result now with no tool calls." : "Call tools only when they are needed, then return the final structured result."}`
             : `Coordinator: ${options.steps - step} source-tool rounds remain. ${step === options.steps ? "Return your best final result now with no tool calls, marking unfinished work explicitly." : "Use only decisive source checks, then return the final structured result."}`;
-        const prompt = custom
-          ? `${prefix}Transcript (task, tool requests, and untrusted tool data):\n${JSON.stringify(transcript)}\n\n${roundGuidance}`
-          : `${prefix}Source-review transcript (task, requests, and untrusted tool data):\n${JSON.stringify(transcript)}\n\n${roundGuidance}`;
+        // For pentest bridge handOff turns, pass the formatted conversation directly without wrapping
+        // it inside a second JSON.stringify (which double-escaped every quote/newline and ~2x'd BPE tokens).
+        const correctionBlock = correctionNotes.length ? `\n\n[coordinator]\n${correctionNotes.join("\n\n")}` : "";
+        const prompt = custom && handOff
+          ? `${prefix}${options.prompt}${correctionBlock}\n\n${roundGuidance}`
+          : custom
+            ? `${prefix}Transcript (task, tool requests, and untrusted tool data):\n${JSON.stringify(transcript)}\n\n${roundGuidance}`
+            : `${prefix}Source-review transcript (task, requests, and untrusted tool data):\n${JSON.stringify(transcript)}\n\n${roundGuidance}`;
         if (Buffer.byteLength(prompt) > 8 * 1024 * 1024) throw new Error("Subscription scan context exceeded its limit; this pass is incomplete.");
         let envelope: Envelope<T>;
+        let confirmedSessionId: string | undefined;
+        // Incremental session persistence applies only to step 0; any retry after a correction
+        // falls back to isolated single-shot so partial turns never pollute a saved session.
+        const turnCliSession = this.provider === "claude" && step === 0 ? options.cliSession : undefined;
+        const runCwd = turnCliSession?.sessionDir ?? directory;
         try {
           const checkLine = this.provider === "claude" ? createClaudeProtocolMonitor(toolSet) : (line: string) => inspectEvent(this.provider, line);
           // What the CLI printed before a generic failure says why it failed (a usage limit, a busy service).
@@ -139,11 +160,17 @@ abstract class SubscriptionClient implements AgentClient {
             if (!(error instanceof Error) || !/could not complete this request|exited before completing/.test(error.message)) return error;
             return classifyCliFailure(this.provider === "codex" ? "codex" : "claude", seen, stderr) ?? error;
           };
-          const result = await this.runner({command: this.provider, args: this.args(schemaFile, schema, instructionsFile, readiness, instructions), cwd: directory, input: prompt, env: subscriptionEnvironment(), signal: options.signal, timeoutMs: this.options.timeoutMs, onStdoutLine}).catch((error: unknown) => { throw explain(error); });
+          const result = await this.runner({command: this.provider, args: this.args(schemaFile, schema, instructionsFile, readiness, instructions, turnCliSession), cwd: runCwd, input: prompt, env: subscriptionEnvironment(), signal: options.signal, timeoutMs: this.options.timeoutMs, onStdoutLine}).catch((error: unknown) => { throw explain(error); });
           if (result.exitCode !== 0 && /unexpected argument|unrecognized option|unknown (?:option|feature)|invalid value.*(?:flag|argument)/i.test(result.stderr)) throw new Error(`Update the official ${this.provider === "codex" ? "Codex" : "Claude Code"} CLI: required scanner isolation flags are unsupported.`);
           if (result.exitCode !== 0) throw explain(new Error(`${this.provider === "codex" ? "Codex" : "Claude Code"} exited before completing the request. Check subscription access and model availability.`), result.stderr);
           options.signal.throwIfAborted();
-          try { envelope = parseAnswer(this.provider, result.stdout, options.schema, options.onUsage, toolSet).envelope; }
+          try {
+            const parsedAnswer = parseAnswer(this.provider, result.stdout, options.schema, options.onUsage, toolSet);
+            envelope = parsedAnswer.envelope;
+            if (turnCliSession) {
+              confirmedSessionId = parsedAnswer.sessionId || (turnCliSession.mode === "fork" ? undefined : turnCliSession.sessionId);
+            }
+          }
           catch (error) { seen.push(...result.stdout.split(/\r?\n/).slice(-400)); throw explain(error, result.stderr); }
         } catch (error) {
           options.signal.throwIfAborted();
@@ -160,10 +187,14 @@ abstract class SubscriptionClient implements AgentClient {
               ? `Your previous tool request batch was rejected; no operations were executed. Validation errors: ${error.diagnostics}. Submit a corrected tool request through StructuredOutput using response.kind=tools and typed response.toolCalls, with every required field from the available tool schemas and no extra fields. Do not call tools as native CLI tools.`
               : `Your previous source request batch was rejected; no operations were executed. Validation errors: ${error.diagnostics}. Submit a corrected request through StructuredOutput using response.kind=tools and typed response.toolCalls, with every required field from the available source tool schemas and no extra fields. Do not call source operations as native tools. Alternatively submit your final result through StructuredOutput using response.kind=result. This correction consumed one available round.`;
             transcript.push({role: "coordinator", content: correctionNote});
+            correctionNotes.push(correctionNote);
             continue;
           }
           options.onEvent("Stopped an isolated Claude CLI turn to route typed source requests through the scanner. Token usage for this interrupted turn is unavailable.");
           envelope = {toolCalls: error.calls, result: null};
+        }
+        if (confirmedSessionId && turnCliSession) {
+          turnCliSession.onSessionConfirmed?.(confirmedSessionId);
         }
         transcript.push({role: "assistant", response: envelope.toolCalls.length ? {kind: "tools", toolCalls: envelope.toolCalls} : {kind: "result", result: envelope.result}});
         if (envelope.toolCalls.length && options.handOffTools) {
@@ -220,7 +251,14 @@ export class ClaudeCodeClient extends SubscriptionClient {
     super(model, reasoning, options);
     if (reasoning && !["low", "medium", "high", "xhigh"].includes(reasoning)) throw new Error("Claude Code reasoning must be low, medium, high, or xhigh.");
   }
-  protected args(_schemaFile: string, schema: string, _instructionsFile: string, _readiness: SubscriptionReadiness, instructions: string): string[] {
-    return [...claudeIsolation, "--system-prompt", instructions, "--print", "--tools", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--disable-slash-commands", "--no-session-persistence", "--no-chrome", "--permission-mode", "dontAsk", "--permission-prompts", "none", "--output-format", "stream-json", "--verbose", "--json-schema", schema, "--model", this.model, ...(this.reasoning ? ["--effort", this.reasoning] : [])];
+  protected args(_schemaFile: string, schema: string, _instructionsFile: string, _readiness: SubscriptionReadiness, instructions: string, cliSession?: CliSessionControl): string[] {
+    const sessionFlags = !cliSession
+      ? ["--system-prompt", instructions, "--no-session-persistence"]
+      : cliSession.mode === "create"
+        ? ["--system-prompt", instructions, "--session-id", cliSession.sessionId, "--system-prompt-snapshot", "on"]
+        : cliSession.mode === "fork"
+          ? ["--resume", cliSession.sessionId, "--fork-session", "--system-prompt-snapshot", "on"]
+          : ["--resume", cliSession.sessionId, "--system-prompt-snapshot", "on"];
+    return [...claudeIsolation, ...sessionFlags, "--print", "--tools", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--disable-slash-commands", "--no-chrome", "--permission-mode", "dontAsk", "--permission-prompts", "none", "--output-format", "stream-json", "--verbose", "--json-schema", schema, "--model", this.model, ...(this.reasoning ? ["--effort", this.reasoning] : [])];
   }
 }
