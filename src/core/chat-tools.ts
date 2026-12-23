@@ -88,7 +88,7 @@ const specs = [
   }) },
   { name: "delete_pentest", description: "Delete a pentest and its runs. Shown as a Run / Cancel card.", args: z.object({ pentest_id: id }) },
   { name: "start_pentest_run", description: "Start a pentest run against a saved pentest. Shown as a Run / Cancel card.", args: z.object({ pentest_id: id }) },
-  { name: "resume_pentest_run", description: "Continue a pentest run that was stopped or paused at a limit, as the same run (keeps its findings, re-checks unfinished ones, fresh time and spend). Shown as a Run / Cancel card.", args: z.object({ pentest_id: id, run_id: id }) },
+  { name: "resume_pentest_run", description: "Continue a pentest run that was stopped or paused at a limit, as the same run (keeps its findings, re-checks unfinished ones, remaining time of the original budget). Shown as a Run / Cancel card.", args: z.object({ pentest_id: id, run_id: id }) },
 ] as const;
 
 export type ChatToolName = typeof specs[number]["name"];
@@ -418,7 +418,7 @@ export async function prepareAction(actions: ChatActions, name: string, args: Re
     if (run.state !== "cancelled" && !run.paused) throw new Error("Only a run that was stopped, or paused at a limit, can be resumed. Start a new run instead.");
     return {
       tool: name, title: `Resume the pentest run against ${pentest.targetUrl}`,
-      detail: [`Pentest: ${pentest.name}`, run.paused ? `Paused at its ${run.paused} limit.` : "Stopped by hand.", `Continues the same run with a fresh ${pentest.budget.minutes} min and $${pentest.budget.usd}.`],
+      detail: [`Pentest: ${pentest.name}`, run.paused ? `Paused at its ${run.paused} limit.` : "Stopped by hand.", `Continues the same run with the remaining time of its ${pentest.budget.minutes} min budget and $${pentest.budget.usd}.`],
       payload: { id: pentest.id, runId: run.id, revision: pentest.updatedAt },
     };
   }

@@ -4,7 +4,9 @@ import { createElement } from "react";
 import { engagementInputSchema } from "../src/shared/pentest";
 import { CognitionChoice, CognitionSummary, ExperimentBadge } from "../web/src/pages/pentests/CognitionPanel";
 import { DEFAULT_NEW_PENTEST_COGNITION } from "../web/src/pages/pentests/NewPentest";
+import { OperatorChatDock } from "../web/src/pages/pentests/OperatorChat";
 import { SecondPlanner } from "../web/src/pages/pentests/SecondPlanner";
+import { activeSeconds } from "../web/src/pages/pentests/timing";
 import { graphFromEvents, provenanceOf } from "../web/src/pages/pentests/RunGraph";
 import {
   allowlistProposals, cognitionEnabled, experimentFromToggle, experimentLabel, experimentOf, findingBuckets,
@@ -142,7 +144,7 @@ describe("ARTEX-FULL dashboard ablation", () => {
       },
     }));
     const text = html.replace(/<[^>]+>/g, " ");
-    expect(text).toContain("Operator communication");
+    expect(text).toContain("HITL controls");
     expect(text).toContain("Planner decision trail");
     expect(text).toContain("emitted");
     expect(text).toContain("refused");
@@ -155,7 +157,7 @@ describe("ARTEX-FULL dashboard ablation", () => {
     expect(text).toContain("Steer");
     expect(text).toContain("Kill");
     expect(text).toContain("Resume from this node");
-    expect(text).toContain("Operator communication");
+    expect(text).not.toContain("Operator communication");
     expect(html).toMatch(/disabled/);
     expect(html).not.toMatch(/Launch pentest|Resume last run|Run again/);
   });
@@ -248,14 +250,18 @@ describe("ARTEX-FULL dashboard ablation", () => {
     expect(html).toContain('aria-label="Deny crt.sh"');
     expect(text).toContain("transient error");
 
-    // Pending proposals still display Allow/Deny controls (disabled) when inspecting a non-live run.
+    // Pending proposals stay actionable while the run is stopped: Allow still opens the consent dialog.
     const stoppedHtml = renderToStaticMarkup(createElement(SecondPlanner, {
       events: baseEvents,
       live: false,
+      pentestId: "11111111-1111-1111-1111-111111111111",
+      runId: "22222222-2222-2222-2222-222222222222",
     }));
     expect(stoppedHtml).toContain('aria-label="Allow crt.sh"');
     expect(stoppedHtml).toContain('aria-label="Deny crt.sh"');
-    expect(stoppedHtml).toContain("disabled");
+    expect(stoppedHtml).not.toContain('aria-label="Allow crt.sh" disabled');
+    expect(stoppedHtml).toContain("without resuming the engine");
+    expect(stoppedHtml).not.toContain("Operator communication");
 
     const source = await Bun.file("web/src/pages/pentests/SecondPlanner.tsx").text();
     expect(source).toContain("setPendingAllowlist(proposal)");
@@ -313,10 +319,33 @@ describe("ARTEX-FULL dashboard ablation", () => {
     expect(text).toContain("egress proxy");
     expect(text).toContain("Blocked reason");
     expect(text).toContain("fail-loop: repeated curl exit 7");
-    expect(text).toContain("Priorize validar a hipótese de IDOR");
-    expect(text).toContain("Registrei diretriz prioritária");
-    expect(text).toContain("Prioritize IDOR validation + PoC");
-    expect(html).toContain('aria-label="Send message to Soundwave"');
+    expect(text).not.toContain("Operator communication");
+
+    const chat = renderToStaticMarkup(createElement(OperatorChatDock, {
+      events,
+      live: true,
+      pentestId: "11111111-1111-1111-1111-111111111111",
+      runId: "22222222-2222-2222-2222-222222222222",
+    }));
+    expect(chat).toContain('aria-label="Open operator conversation"');
+  });
+
+  test("testing time leaves out stop/resume gaps and usage-limit holds", () => {
+    const seconds = activeSeconds(
+      { startedAt: "2026-12-23T13:14:10.000Z", finishedAt: "2026-12-23T17:06:19.000Z" },
+      [
+        { at: "2026-12-23T13:35:53.000Z", event: "quota_wait", until: "2026-12-23T16:00:30.000Z" },
+        { at: "2026-12-23T14:29:21.000Z", event: "done", state: "cancelled" },
+        { at: "2026-12-23T14:57:45.000Z", event: "phase", text: "resumed: continuing this run from where it stopped" },
+        { at: "2026-12-23T14:58:00.000Z", event: "quota_wait", until: "2026-12-23T16:00:30.000Z" },
+        { at: "2026-12-23T16:00:30.000Z", event: "quota_resume", held_seconds: 2254 },
+        { at: "2026-12-23T16:14:39.000Z", event: "quota_wait", until: "2026-12-23T21:00:30.000Z" },
+        { at: "2026-12-23T17:06:19.000Z", event: "done", state: "cancelled" },
+      ],
+    );
+    // First part tests until the hold, then the resume tests from quota_resume until the next hold.
+    expect(seconds).toBeGreaterThan(30 * 60);
+    expect(seconds).toBeLessThan(45 * 60);
   });
 
   test("investigations are ordered by priority and status with linked debrief/chain counts and graph filters", () => {

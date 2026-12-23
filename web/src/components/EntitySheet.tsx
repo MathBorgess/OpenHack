@@ -5,7 +5,7 @@ import type { PentestFindingRecord, PentestResponse, PentestRunDetail, PentestRu
 import { providerLabel, type ProviderRef } from "../../../src/shared/providers";
 import { errorMessage, request } from "../api";
 import { routeHash } from "../App";
-import { RunStatus, money, runDuration } from "../pages/pentests/parts";
+import { RunStatus, money, runActiveDuration } from "../pages/pentests/parts";
 import { FindingDetail, isPentestFinding, type InboxFinding } from "./FindingsInbox";
 import { PentestFindingDetail } from "./PentestFindingDetail";
 import { ArrowLeft, ArrowUpRight, X } from "./nucleo-icons";
@@ -220,7 +220,7 @@ function PentestView({ pentestId, findings, onOpen }: { pentestId: string; findi
           <button key={run.id} type="button" className="sheet-row" onClick={() => onOpen({ kind: "run", pentestId: pentest.id, runId: run.id })}>
             <RunStatus state={run.state} paused={run.paused} />
             <span className="sheet-row-title">{dateTime(run.startedAt)}</span>
-            <span className="sheet-row-meta">{run.findings} finding{run.findings === 1 ? "" : "s"} · {runDuration(run.startedAt, run.finishedAt)}</span>
+            <span className="sheet-row-meta">{run.findings} finding{run.findings === 1 ? "" : "s"} · {runActiveDuration(run)}</span>
           </button>
         ))}
       </section>
@@ -242,7 +242,7 @@ function RunView({ pentestId, runId, findings, onOpen }: { pentestId: string; ru
         ["Status", <RunStatus key="s" state={run.state} paused={run.paused} />],
         ["Phase", run.phase],
         ["Model", `${run.provider ? `${run.provider} · ` : ""}${run.model}`],
-        ["Duration", runDuration(run.startedAt, run.finishedAt)],
+        ["Duration", runActiveDuration(run)],
         ...(run.costUnknown ? [["Cost", "Unknown: no published model price"] as [string, ReactNode]]
           : run.estimatedCostUsd !== undefined ? [["Cost", money(run.estimatedCostUsd)] as [string, ReactNode]] : []),
       ]} />
