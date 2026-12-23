@@ -268,7 +268,7 @@ describe("ARTEX-FULL dashboard ablation", () => {
     expect(source.match(/approve_allowlist/g)?.length).toBe(2);
   });
 
-  test("metacognitive signals explain blocked/unpursued causes, blocked intents show reason, and Soundwave renders an interactive chat", () => {
+  test("metacognitive signals explain blocked/unpursued causes, blocked intents show reason, and Soundwave renders an interactive chat", async () => {
     const events = [
       {
         at: "t1", event: "graph", op: "node", id: "signal:gate_constant:1", kind: "signal", label: "gate_constant",
@@ -328,6 +328,9 @@ describe("ARTEX-FULL dashboard ablation", () => {
       runId: "22222222-2222-2222-2222-222222222222",
     }));
     expect(chat).toContain('aria-label="Open operator conversation"');
+    const dock = await Bun.file("web/src/pages/pentests/OperatorChat.tsx").text();
+    expect(dock).toContain("onClick=");
+    expect(dock).toMatch(/onPointerUp[\s\S]*suppressClick|suppressClick[\s\S]*onClick/);
 
     const notes = soundwaveChatMessages([
       { at: "t7", event: "graph", op: "node", id: "fact:soundwave:3", kind: "fact", label: "Blocked/holding items: intent:injection", data: { observer: "soundwave" } },
