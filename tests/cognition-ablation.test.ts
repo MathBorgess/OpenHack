@@ -306,7 +306,7 @@ describe("ARTEX-FULL dashboard ablation", () => {
     const messages = soundwaveChatMessages(events);
     expect(messages).toHaveLength(2); // h:1 deduplicated cleanly
     expect(messages[0]).toMatchObject({ role: "operator", text: "Priorize validar a hipótese de IDOR" });
-    expect(messages[1]).toMatchObject({ role: "soundwave" });
+    expect(messages[1]).toMatchObject({ role: "soundwave", kind: "reply" });
 
     const html = renderToStaticMarkup(createElement(SecondPlanner, {
       events,
@@ -328,6 +328,11 @@ describe("ARTEX-FULL dashboard ablation", () => {
       runId: "22222222-2222-2222-2222-222222222222",
     }));
     expect(chat).toContain('aria-label="Open operator conversation"');
+
+    const notes = soundwaveChatMessages([
+      { at: "t7", event: "graph", op: "node", id: "fact:soundwave:3", kind: "fact", label: "Blocked/holding items: intent:injection", data: { observer: "soundwave" } },
+    ]);
+    expect(notes[0]).toMatchObject({ role: "soundwave", kind: "guidance", text: "Blocked/holding items: intent:injection" });
   });
 
   test("testing time leaves out stop/resume gaps and usage-limit holds", () => {
