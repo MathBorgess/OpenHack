@@ -62,6 +62,9 @@ describe("ARTEX-FULL dashboard ablation", () => {
     expect(on).toContain("worker executes on the target");
     expect(on).toContain("planner does not execute on the target");
     expect(shown(createElement(CognitionSummary))).toContain("asset graph");
+    const summaryHtml = renderToStaticMarkup(createElement(CognitionSummary));
+    expect(summaryHtml).toContain('tabIndex="0"'.toLowerCase());
+    expect(summaryHtml).toContain('class="pentest-cognition-tools"');
   });
 
   test("the run badge and report prefer the experiment block from report.json", () => {
@@ -102,6 +105,20 @@ describe("ARTEX-FULL dashboard ablation", () => {
     const graph = graphFromEvents(events);
     expect([...graph.nodes.values()].map((node) => node.kind).sort()).toEqual(["asset", "debrief", "finding", "goal", "hypothesis", "signal"]);
     expect(provenanceOf(graph.nodes.get("hyp:1")!)).toEqual({ writer: "worker", intent: "auth", evidence: "e1" });
+  });
+
+  test("ScopeSentry host/service/route nodes preserve scopesentry provenance and keep only routes in unexplored surface", () => {
+    const events = [
+      { at: "t0", event: "graph", op: "node", id: "goal:target", kind: "goal", label: "https://app.example.com", data: {} },
+      { at: "t1", event: "graph", op: "node", id: "asset:host:app.example.com", kind: "asset", label: "app.example.com", data: { asset: "host", found_by: "scopesentry", ip: "203.0.113.10", probes: 0 } },
+      { at: "t2", event: "graph", op: "node", id: "asset:service:app.example.com:8443", kind: "asset", label: "app.example.com:8443 (https)", data: { asset: "service", found_by: "scopesentry", host: "app.example.com", port: 8443, probes: 0 } },
+      { at: "t3", event: "graph", op: "node", id: "route:/api/v2/admin", kind: "asset", label: "/api/v2/admin", data: { asset: "route", found_by: "scopesentry", host: "app.example.com", probes: 0 } },
+    ];
+    const graph = graphFromEvents(events);
+    expect(provenanceOf(graph.nodes.get("asset:host:app.example.com")!).writer).toBe("scopesentry");
+    expect(provenanceOf(graph.nodes.get("route:/api/v2/admin")!).writer).toBe("scopesentry");
+    const surface = unexploredSurface(events);
+    expect(surface.routes).toEqual(["/api/v2/admin"]);
   });
 
   test("the second-planner view draws HITL controls that stay inactive until a live intent is selected", () => {
