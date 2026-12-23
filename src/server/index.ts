@@ -68,13 +68,28 @@ const emptyBodySchema = z.object({}).strict();
 const startRunSchema = z.object({ model: z.object({ provider: z.string().trim().min(1).max(200), name: z.string().trim().min(1).max(200) }).strict().optional() }).strict();
 const soundwaveAnswerSchema = z.object({ id: z.string().trim().min(3).max(40), answer: z.string().trim().min(1).max(500) }).strict();
 const hitlCommandSchema = z.object({
-  action: z.enum(["steer", "kill", "resume", "message"]),
+  action: z.enum(["steer", "kill", "resume", "message", "approve_allowlist", "reject_allowlist"]),
   intent: z.string().trim().min(1).max(200).optional(),
   focus: z.string().trim().max(500).optional(),
   reason: z.string().trim().max(300).optional(),
   text: z.string().trim().max(500).optional(),
-  confirmed: z.literal(true),
-}).strict();
+  host: z.string().trim().min(1).max(253).optional(),
+  allowlistKind: z.enum(["target_scope", "osint_provider"]).optional(),
+  proposalId: z.string().trim().min(1).max(200).startsWith("capability:allowlist:").optional(),
+  approvedBy: z.string().trim().min(1).max(200).optional(),
+  confirmed: z.boolean(),
+}).strict().superRefine((data, ctx) => {
+  if (data.action !== "reject_allowlist" && data.confirmed !== true) {
+    ctx.addIssue({ code: "custom", path: ["confirmed"], message: "Consent confirmation is required." });
+  }
+  if (data.action === "approve_allowlist") {
+    if (!data.host) ctx.addIssue({ code: "custom", path: ["host"], message: "host is required for approve_allowlist." });
+    if (!data.allowlistKind) ctx.addIssue({ code: "custom", path: ["allowlistKind"], message: "allowlistKind is required for approve_allowlist." });
+  }
+  if (data.action === "reject_allowlist" && !data.host && !data.proposalId) {
+    ctx.addIssue({ code: "custom", path: ["host"], message: "host or proposalId is required for reject_allowlist." });
+  }
+});
 
 async function body(request: Request): Promise<unknown> {
   const error = mutationRequestError(request);
