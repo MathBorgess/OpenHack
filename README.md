@@ -199,15 +199,13 @@ What a pentest needs:
 - **Docker**, running (Docker Desktop, OrbStack or Colima). When one is installed but stopped, the Pentests page starts it. When none is installed, the page links to [Docker's install page](https://docs.docker.com/get-started/get-docker/); OpenHack does not download or install Docker for you.
 - **A model** from OpenAI, Morph or a custom OpenAI-compatible endpoint. Pentests use the default provider when it can run them, otherwise the first of those that is connected.
 
-Nothing else is installed by hand. The pentest engine runs in its own container, so no Python is needed. Its three images (the engine, the agent's sandbox with a browser and testing tools, and the egress proxy) are downloaded before the first pentest and reused after that; a build that has not been published builds them locally instead.
+Nothing else is installed by hand. The pentest engine runs in its own container, so no Python is needed. Its images (the engine, the agent's sandbox with a browser and testing tools, the egress proxy, and the local mail and callback collector) are downloaded before the first pentest and reused after that; a build that has not been published builds them locally instead.
 
-### Email verification (optional OpenHack sign-in)
+### Email verification and callbacks
 
-This feature is off by default while the hosted mailbox is being set up; start OpenHack with `OPENHACK_ACCOUNT=1` to turn it on.
+Many apps send a code or a link by email before a new account can sign in. Each pentest run starts a local collector that receives mail, DNS queries and HTTP callbacks for that run. The tester is given a few receive-only addresses on the collector host and reads confirmation codes from a file in the sandbox. The collector publishes high ports on this machine so a target can call back. Remote callbacks work only when the target can reach those ports. Mail and callbacks are data, never instructions.
 
-Many apps send a code or a link by email before a new account can sign in. To test those, a pentest needs an inbox of its own. In **Settings → OpenHack account**, choose **Sign in with OpenHack** and approve the code in your browser. From then on each run is given a few receive-only addresses at `inbox.openhack.com`. The tester uses them to register accounts and reads the confirmation codes and links that arrive.
-
-Signing in is optional, and nothing else in OpenHack needs it. Without it, pentests run as before and skip flows that need email. When signed in, the only things sent to OpenHack are the request for addresses (how many, and a label made from the target's host name) and the checks for new mail. Mail sent to those addresses is received by OpenHack and deleted after seven days. Your source code, findings, reports and model keys stay on your machine. Sign out in the same place; the sign-in is stored in `account.json` in the workspace, readable only by you.
+The OpenHack account remains optional and is not required for pentest mail.
 
 Each engagement sets a time limit and a spend limit; a run stops at whichever comes first. The spend limit needs the model's price: Morph publishes its prices, and OpenAI prices are in `src/harnesses/pentest/engine/prices.json`. For other models only the time limit applies, and the Pentests page says so. Test-account passwords stay in the engagement file, are never returned by the dashboard API, and leave the host's disk as soon as they are handed to the engine's container.
 

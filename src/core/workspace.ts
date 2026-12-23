@@ -19,7 +19,7 @@ import { LocalPentests, type PentestModel, type PentestsOptions } from "../harne
 import { Bridge } from "../providers/bridge";
 import { OpenHackAccount, type AccountOptions } from "./account";
 
-/** Sign-in with OpenHack and its pentest mailbox stay hidden until OPENHACK_ACCOUNT=1: the hosted side is not live yet. */
+/** Sign-in with OpenHack stays hidden until OPENHACK_ACCOUNT=1. Pentest mail uses the local collector. */
 /** Only a settings file that is not readable JSON stops OpenHack; the message says which file and both ways out. */
 const invalidSettings = (home: string) => `Saved OpenHack settings are invalid. Fix ${join(home, "settings.json")}, or delete it to start again with the default settings.`;
 export function accountEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -62,8 +62,7 @@ export class LocalWorkspace {
   readonly pentests: LocalPentests;
   /** Answers a pentest's model requests with a Codex or Claude Code subscription; open only while such a run goes. */
   private readonly bridge: Bridge;
-  /** The optional OpenHack sign-in; it only unlocks hosted extras such as pentest inbox addresses. */
-  /** The optional OpenHack account: off unless OPENHACK_ACCOUNT=1 (its hosted mailbox is not live yet). */
+  /** The optional OpenHack account: off unless OPENHACK_ACCOUNT=1. Pentest mail uses the local collector. */
   readonly account?: OpenHackAccount;
 
   constructor(options: WorkspaceOptions = {}) {
@@ -80,7 +79,6 @@ export class LocalWorkspace {
       home: this.home,
       model: choice => this.pentestModel(choice),
       bridge: this.bridge,
-      ...(account ? { mailbox: (count: number, label: string) => account.requestMailbox(count, label) } : {}),
       defaults: async () => (await this.getConfiguration()).pentestDefaults,
       ...options.pentests,
     });

@@ -6,9 +6,8 @@ import { atomicJson, dataHome, isMissing, privateDirectory, regularDirectory } f
 import type { AccountView } from "../shared/account";
 
 /**
- * The optional OpenHack account. OpenHack works without one; signing in only
- * unlocks services OpenHack hosts for the local app, today the mailbox that
- * gives a pentest its own inbox addresses.
+ * The optional OpenHack account. OpenHack works without one. Signing in is
+ * reserved for hosted services; pentest mail uses the local collector.
  *
  * Sign-in is the OpenHack app's device flow: this process asks for a code, the
  * person approves it in their browser, and the app hands back a token for one

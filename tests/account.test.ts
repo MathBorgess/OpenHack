@@ -158,53 +158,25 @@ test("inbox addresses are requested with the sign-in token; an expired sign-in s
   } finally { await rm(home, { recursive: true, force: true }); }
 });
 
-test("a signed-in run hands the engine its inbox addresses and stores the read token nowhere", async () => {
+test("a pentest run does not ask the hosted mailbox for inbox addresses", async () => {
   const home = await mkdtemp(join(tmpdir(), "openhack-account-"));
   try {
     const launched: LaunchOptions[] = [];
     const launcher: HarnessLauncher = options => { launched.push(options); return { done: Promise.resolve(0), stop() {} }; };
     const requests: [number, string][] = [];
-    let fail = false;
     const pentests = new LocalPentests({
       home, root: home, skipChecks: true, launcher, docker: new Docker(async () => ({ code: 0, stdout: "", stderr: "" })),
       model: async () => ({ ok: true as const, label: "Test provider", model: "gpt-test", api: "chat_completions" as const, key: "sk-test-key", prices: { input: 1, cachedInput: 0.1, output: 4 } }),
       mailbox: async (count, label) => {
         requests.push([count, label]);
-        if (fail) throw new Error("your OpenHack sign-in expired; sign in again in Settings");
         return { url: `${APP}/api/mailbox/messages`, token: READ_TOKEN, addresses: ["shop-000000000000@inbox.openhack.com"] };
       },
     });
     const created = await pentests.create({ name: "Shop", targetUrl: "https://www.shop.example.com", authorization: { authorizedBy: "Jordan Lee", reference: "", confirmed: true } });
-    const settle = async (runId: string) => { await until(async () => (await pentests.getRun(created.id, runId)).state !== "running"); };
-
     const first = await pentests.startRun(created.id);
-    await settle(first.id);
-    expect(requests).toEqual([[6, "shop-example-com"]]);
-    expect(launched[0]!.engagement.mailbox).toEqual({ url: `${APP}/api/mailbox/messages`, token: READ_TOKEN, addresses: ["shop-000000000000@inbox.openhack.com"] });
-
-    fail = true;
-    const second = await pentests.startRun(created.id);
-    await settle(second.id);
-    expect(launched[1]!.engagement.mailbox).toBeUndefined();
-    expect(launched[1]!.engagement.notices).toEqual(["No inbox addresses for this run: your OpenHack sign-in expired; sign in again in Settings. Email-gated flows will not be tested."]);
-
-    const saved: string[] = [];
-    const walk = async (folder: string) => {
-      for (const entry of await readdir(folder, { withFileTypes: true })) {
-        if (entry.isDirectory()) await walk(join(folder, entry.name));
-        else saved.push(await readFile(join(folder, entry.name), "utf8"));
-      }
-    };
-    await walk(home);
-    expect(saved.join("\n")).not.toContain(READ_TOKEN);
-
-    // Not signed in: the run starts exactly as before.
-    const plain = new LocalPentests({ home, root: home, skipChecks: true, launcher, docker: new Docker(async () => ({ code: 0, stdout: "", stderr: "" })),
-      model: async () => ({ ok: true as const, label: "Test provider", model: "gpt-test", api: "chat_completions" as const, key: "k" }), mailbox: async () => undefined });
-    const third = await plain.startRun(created.id);
-    await until(async () => (await plain.getRun(created.id, third.id)).state !== "running");
-    expect(launched[2]!.engagement.mailbox).toBeUndefined();
-    expect(launched[2]!.engagement.notices).toBeUndefined();
+    await until(async () => (await pentests.getRun(created.id, first.id)).state !== "running");
+    expect(requests).toEqual([]);
+    expect(launched[0]!.engagement.mailbox).toBeUndefined();
   } finally { await rm(home, { recursive: true, force: true }); }
 });
 
