@@ -1,8 +1,9 @@
+import { existsSync } from "node:fs";
 import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
 import type { AgentClient, AgentOptions } from "../../src/harnesses/code-scanning/openai";
 import { SubscriptionFailure, SubscriptionLimitError } from "../../src/providers/cli-failure";
-import { Bridge, conversation, looksRefused, toolSetFromRequest, type BridgeSession, type BridgeTarget } from "../../src/providers/bridge";
+import { Bridge, WORKER_TAIL_MARKER, conversation, conversationForCli, looksRefused, resolveTurnReasoning, toolSetFromRequest, type BridgeSession, type BridgeTarget } from "../../src/providers/bridge";
 
 const target: BridgeTarget = { provider: "codex", model: "gpt-test" };
 const bash = { type: "function", function: { name: "bash", description: "run a command", parameters: { type: "object", properties: { command: { type: "string", description: "the command" } }, required: ["command"], additionalProperties: false } } };
@@ -250,5 +251,184 @@ test("interrupted tool handoffs with missing CLI usage return a conservative non
   expect(body.usage.prompt_tokens).toBeGreaterThan(0);
   expect(body.usage.completion_tokens).toBeGreaterThan(0);
   expect(body.usage.total_tokens).toBe(body.usage.prompt_tokens + body.usage.completion_tokens);
+  session.close();
+});
+
+test("conversationForCli avoids double JSON escaping and resolveTurnReasoning respects ceiling", () => {
+  const { system, prompt } = conversationForCli([
+    { role: "system", content: "Static rules." },
+    { role: "user", content: "Inspect /v1/openapi.json" },
+    { role: "assistant", content: null, tool_calls: [{ id: "c1", function: { name: "bash", arguments: '{"command":"curl -s https://t/v1"}' } }] },
+    { role: "tool", tool_call_id: "c1", content: 'line1\n{"key":"val"}' },
+  ] as never);
+  expect(system).toBe("Static rules.");
+  expect(prompt).toContain("[tool c1]\nline1\n{\"key\":\"val\"}");
+  expect(prompt).not.toContain('\\"key\\"');
+  expect(resolveTurnReasoning("low", "high")).toBe("low");
+  expect(resolveTurnReasoning("high", "medium")).toBe("medium");
+  expect(resolveTurnReasoning("xhigh", "high")).toBe("high");
+  expect(resolveTurnReasoning(undefined, "medium")).toBe("medium");
+});
+
+test("Claude Code bridge creates ephemeral session on Turn 1, sends delta-only --resume on Turn 2, and cleans up on close", async () => {
+  const seen: AgentOptions<unknown>[] = [];
+  const client = {
+    run: async (options: AgentOptions<unknown>) => {
+      seen.push(options);
+      if (seen.length === 1) {
+        options.cliSession?.onSessionConfirmed?.("sid-worker-1");
+        options.handOffTools?.([{ name: "bash", args: { command: "id" } }]);
+        options.onUsage(500, 40, 200);
+        return undefined;
+      }
+      options.cliSession?.onSessionConfirmed?.("sid-worker-1");
+      options.onUsage(600, 30, 520);
+      return { text: '{"findings":[]}' };
+    },
+  } as unknown as AgentClient;
+  const bridge = new Bridge({ createClient: () => client });
+  opened.push(bridge);
+  const session = bridge.open({ provider: "claude-code", model: "claude-opus-4-8", reasoning: "high" });
+
+  const r1 = await ask(session, first);
+  expect(r1.status).toBe(200);
+  const b1 = await r1.json() as { choices: { message: { tool_calls: { id: string; function: { name: string; arguments: string } }[] } }[]; usage: { prompt_tokens_details: { cache_mode: string } } };
+  expect(b1.usage.prompt_tokens_details.cache_mode).toBe("create");
+  expect(seen[0]!.cliSession?.mode).toBe("create");
+  const sessionDir = seen[0]!.cliSession!.sessionDir;
+  expect(existsSync(sessionDir)).toBe(true);
+
+  const call = b1.choices[0]!.message.tool_calls[0]!;
+  const r2 = await ask(session, {
+    ...first,
+    messages: [
+      ...first.messages,
+      { role: "assistant", content: null, tool_calls: [{ id: call.id, type: "function", function: call.function }] },
+      { role: "tool", tool_call_id: call.id, content: "uid=1000(tester)" },
+    ],
+  });
+  expect(r2.status).toBe(200);
+  const b2 = await r2.json() as { usage: { prompt_tokens_details: { cache_mode: string } } };
+  expect(b2.usage.prompt_tokens_details.cache_mode).toBe("resume");
+  expect(seen[1]!.cliSession).toMatchObject({ mode: "resume", sessionId: "sid-worker-1", sessionDir });
+  // Delta-only prompt contains new tool output and does NOT replay Turn-1 user message "Start."
+  expect(seen[1]!.prompt).toContain("uid=1000(tester)");
+  expect(seen[1]!.prompt).not.toContain("[user]\nStart.");
+
+  session.close();
+  expect(existsSync(sessionDir)).toBe(false);
+});
+
+test("Claude Code bridge forks parallel workers from one deduplicated low-effort seed and resumes forked sessions independently", async () => {
+  const calls: { target: BridgeTarget; options: AgentOptions<unknown> }[] = [];
+  let forkSeq = 0;
+  const bridge = new Bridge({
+    minSeedPrefixChars: 40,
+    createClient: t => ({
+      run: async (options: AgentOptions<unknown>) => {
+        calls.push({ target: t, options });
+        if (options.name === "pentest-seed") {
+          await Bun.sleep(25);
+          options.cliSession?.onSessionConfirmed?.("sid-seed-shared");
+          options.onUsage(1000, 12, 0);
+          return { text: "READY" };
+        }
+        if (options.cliSession?.mode === "fork") {
+          forkSeq++;
+          options.cliSession.onSessionConfirmed?.(`sid-fork-${forkSeq}`);
+          options.handOffTools?.([{ name: "bash", args: { command: `echo worker-${forkSeq}` } }]);
+          options.onUsage(1100, 30, 980);
+          return undefined;
+        }
+        options.cliSession?.onSessionConfirmed?.(options.cliSession.sessionId);
+        options.onUsage(1200, 20, 1080);
+        return { text: "done" };
+      },
+    }) as unknown as AgentClient,
+  });
+  opened.push(bridge);
+  const session = bridge.open({ provider: "claude-code", model: "claude-opus-4-8", reasoning: "high" });
+  const sharedRecon = "Target: https://app.example.com/\nPRE-LOADED CONTEXT: OpenAPI spec + 45 routes cached in /work/shared/artifacts";
+  const w1Msg = `${sharedRecon}\n\n${WORKER_TAIL_MARKER}\n\nyou are worker w1.\nassigned intent id: intent:auth`;
+  const w2Msg = `${sharedRecon}\n\n${WORKER_TAIL_MARKER}\n\nyou are worker w2.\nassigned intent id: intent:sqli`;
+
+  const [r1, r2] = await Promise.all([
+    ask(session, { messages: [{ role: "system", content: "STATIC_SYS" }, { role: "user", content: w1Msg }], tools: [bash] }),
+    ask(session, { messages: [{ role: "system", content: "STATIC_SYS" }, { role: "user", content: w2Msg }], tools: [bash] }),
+  ]);
+  expect(r1.status).toBe(200);
+  expect(r2.status).toBe(200);
+  const b1 = await r1.json() as { choices: { message: { tool_calls: { id: string; function: { name: string; arguments: string } }[] } }[]; usage: { prompt_tokens_details: { cache_mode: string } } };
+  const b2 = await r2.json() as { usage: { prompt_tokens_details: { cache_mode: string } } };
+  expect(b1.usage.prompt_tokens_details.cache_mode).toBe("fork");
+  expect(b2.usage.prompt_tokens_details.cache_mode).toBe("fork");
+
+  const seedCalls = calls.filter(c => c.options.name === "pentest-seed");
+  const forkCalls = calls.filter(c => c.options.cliSession?.mode === "fork");
+  expect(seedCalls).toHaveLength(1);
+  expect(seedCalls[0]!.target.reasoning).toBe("low");
+  expect(forkCalls).toHaveLength(2);
+  for (const fc of forkCalls) {
+    expect(fc.options.cliSession?.sessionId).toBe("sid-seed-shared");
+    expect(fc.options.prompt).not.toContain("PRE-LOADED CONTEXT");
+  }
+
+  // Turn 2 of worker 1 resumes its own forked session ID with delta only.
+  const tc1 = b1.choices[0]!.message.tool_calls[0]!;
+  const r1Turn2 = await ask(session, {
+    messages: [
+      { role: "system", content: "STATIC_SYS" },
+      { role: "user", content: w1Msg },
+      { role: "assistant", content: null, tool_calls: [{ id: tc1.id, type: "function", function: tc1.function }] },
+      { role: "tool", tool_call_id: tc1.id, content: "worker-1-out" },
+    ],
+    tools: [bash],
+  });
+  expect(r1Turn2.status).toBe(200);
+  const b1t2 = await r1Turn2.json() as { usage: { prompt_tokens_details: { cache_mode: string } } };
+  expect(b1t2.usage.prompt_tokens_details.cache_mode).toBe("resume");
+  expect(calls.at(-1)!.options.cliSession?.mode).toBe("resume");
+  expect(calls.at(-1)!.options.cliSession?.sessionId).toMatch(/^sid-fork-/);
+  session.close();
+});
+
+test("Claude Code bridge falls back transparently to single-shot on --resume failure or history compaction", async () => {
+  const modes: (string | undefined)[] = [];
+  const client = {
+    run: async (options: AgentOptions<unknown>) => {
+      modes.push(options.cliSession?.mode);
+      if (options.cliSession?.mode === "create") {
+        options.cliSession.onSessionConfirmed?.("sid-fail-resume");
+        options.handOffTools?.([{ name: "bash", args: { command: "id" } }]);
+        return undefined;
+      }
+      if (options.cliSession?.mode === "resume") {
+        throw new Error("Claude Code exited before completing the request.");
+      }
+      return { text: "recovered" };
+    },
+  } as unknown as AgentClient;
+  const bridge = new Bridge({ createClient: () => client });
+  opened.push(bridge);
+  const session = bridge.open({ provider: "claude-code", model: "claude-opus-4-8" });
+
+  const r1 = await ask(session, first);
+  const b1 = await r1.json() as { choices: { message: { tool_calls: { id: string; function: { name: string; arguments: string } }[] } }[] };
+  const call = b1.choices[0]!.message.tool_calls[0]!;
+
+  // Turn 2 fails in --resume -> bridge automatically falls back to single-shot (cliSession undefined) and succeeds!
+  const r2 = await ask(session, {
+    ...first,
+    messages: [
+      ...first.messages,
+      { role: "assistant", content: null, tool_calls: [{ id: call.id, type: "function", function: call.function }] },
+      { role: "tool", tool_call_id: call.id, content: "ok" },
+    ],
+  });
+  expect(r2.status).toBe(200);
+  const b2 = await r2.json() as { choices: { message: { content: string } }[]; usage: { prompt_tokens_details: { cache_mode: string } } };
+  expect(b2.choices[0]!.message.content).toBe("recovered");
+  expect(b2.usage.prompt_tokens_details.cache_mode).toBe("single-shot");
+  expect(modes).toEqual(["create", "resume", undefined]);
   session.close();
 });

@@ -649,3 +649,69 @@ test("Claude Code does not duplicate system instructions in stdin and handOffToo
   // Recovered from step-0 ClaudeSourceCorrection and handed the corrected tool call back.
   expect(handed).toEqual([[{name: "read_file", args: {path: "app.ts", start: 1}}]]);
 });
+
+test("ClaudeCodeClient applies create, resume, and fork session flags while keeping full isolation and only confirming clean completions", async () => {
+  const requests: CliRequest[] = [];
+  const confirmed: string[] = [];
+  const auth = runner([], "claude");
+  const sessionDir = await mkdtemp(join(tmpdir(), "openhack-sub-session-"));
+  let callIndex = 0;
+  try {
+    const cli: CliRunner = async request => {
+      if (request.args.includes("status")) return auth(request);
+      requests.push(request);
+      callIndex++;
+      if (callIndex === 4) {
+        // Interrupted via ClaudeSourceRequest -> onSessionConfirmed MUST NOT fire.
+        request.onStdoutLine!(isolatedClaudeInit);
+        request.onStdoutLine!(assistantTools([{type: "tool_use", id: "t1", name: "read_file", input: {path: "a.ts", start: 1}}]));
+        throw new Error("Expected interruption");
+      }
+      const sid = callIndex === 3 ? "sid-forked-uuid" : "sid-main-uuid";
+      const stdout = [
+        JSON.stringify({type: "system", subtype: "init", session_id: sid, tools: ["StructuredOutput"], mcp_servers: []}),
+        JSON.stringify({type: "result", subtype: "success", is_error: false, session_id: sid, structured_output: envelope({summary: "ok"}), usage: {input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 8, cache_creation_input_tokens: 0}}),
+      ].join("\n");
+      for (const line of stdout.split("\n")) request.onStdoutLine!(line);
+      return {stdout, stderr: "", exitCode: 0};
+    };
+    const client = new ClaudeCodeClient("sonnet", "medium", {runner: cli});
+    const baseOpts = {system: "SYS_PROMPT", steps: 1, allowTools: true, handOffTools() {}, onTool() { throw new Error("never"); }};
+
+    // 1. create
+    await client.run(options({...baseOpts, prompt: "Turn 1\n{\"raw\":\"unescaped\"}", cliSession: {sessionDir, mode: "create", sessionId: "sid-main-uuid", onSessionConfirmed: id => confirmed.push(id)}}));
+    // 2. resume
+    await client.run(options({...baseOpts, prompt: "[tool c1]\nok", cliSession: {sessionDir, mode: "resume", sessionId: "sid-main-uuid", onSessionConfirmed: id => confirmed.push(id)}}));
+    // 3. fork
+    await client.run(options({...baseOpts, prompt: "[user]\nworker 2", cliSession: {sessionDir, mode: "fork", sessionId: "sid-seed", onSessionConfirmed: id => confirmed.push(id)}}));
+    // 4. interrupted resume (ClaudeSourceRequest)
+    await client.run(options({...baseOpts, prompt: "[tool c2]\nnext", cliSession: {sessionDir, mode: "resume", sessionId: "sid-main-uuid", onSessionConfirmed: id => confirmed.push(id)}}));
+
+    expect(requests).toHaveLength(4);
+    for (const req of requests) {
+      expect(req.cwd).toBe(sessionDir);
+      expect(req.args).toContain("--safe-mode");
+      expect(req.args).toContain("--restricted");
+      expect(req.args).toContain("--strict-mcp-config");
+      expect(req.args).toContain("--tools");
+      expect(req.args[req.args.indexOf("--tools") + 1]).toBe("");
+      expect(req.args).toContain("--system-prompt-snapshot");
+      expect(req.args).not.toContain("--no-session-persistence");
+    }
+    // create includes --system-prompt and --session-id, and passes raw prompt without double JSON escaping
+    expect(requests[0]!.args).toContain("--system-prompt");
+    expect(requests[0]!.args).toContain("--session-id");
+    expect(requests[0]!.input).toContain('{"raw":"unescaped"}');
+    // resume omits --system-prompt and uses --resume
+    expect(requests[1]!.args).not.toContain("--system-prompt");
+    expect(requests[1]!.args).toContain("--resume");
+    expect(requests[1]!.args).not.toContain("--fork-session");
+    // fork uses --resume + --fork-session
+    expect(requests[2]!.args).toContain("--resume");
+    expect(requests[2]!.args).toContain("--fork-session");
+    // Only the 3 clean completions fired onSessionConfirmed; interrupted call #4 did NOT.
+    expect(confirmed).toEqual(["sid-main-uuid", "sid-main-uuid", "sid-forked-uuid"]);
+  } finally {
+    await rm(sessionDir, {recursive: true, force: true});
+  }
+});
