@@ -79,7 +79,7 @@ const hitlCommandSchema = z.object({
   intent: z.string().trim().min(1).max(200).optional(),
   focus: z.string().trim().max(500).optional(),
   reason: z.string().trim().max(300).optional(),
-  text: z.string().trim().max(500).optional(),
+  text: z.string().trim().max(2000).optional(),
   host: z.string().trim().min(1).max(253).optional(),
   allowlistKind: z.enum(["target_scope", "osint_provider"]).optional(),
   proposalId: z.string().trim().min(1).max(200).startsWith("capability:allowlist:").optional(),
