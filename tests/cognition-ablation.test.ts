@@ -7,8 +7,8 @@ import { SecondPlanner } from "../web/src/pages/pentests/SecondPlanner";
 import { graphFromEvents, provenanceOf } from "../web/src/pages/pentests/RunGraph";
 import {
   allowlistProposals, cognitionEnabled, experimentFromToggle, experimentLabel, experimentOf, findingBuckets,
-  metacognitiveSignals, plannerTrail, sanitizeActivityText, sanitizeActivityValue, sanitizeSetup,
-  unexploredSurface,
+  investigationsByPriority, matchesInvestigationFilter, metacognitiveSignals, plannerTrail,
+  sanitizeActivityText, sanitizeActivityValue, sanitizeSetup, unexploredSurface,
 } from "../web/src/pages/pentests/cognition";
 
 const shown = (node: ReturnType<typeof createElement>) =>
@@ -242,5 +242,41 @@ describe("ARTEX-FULL dashboard ablation", () => {
     const source = await Bun.file("web/src/pages/pentests/SecondPlanner.tsx").text();
     expect(source).toContain("setPendingAllowlist(proposal)");
     expect(source.match(/approve_allowlist/g)?.length).toBe(2);
+  });
+
+  test("investigations are ordered by priority and status with linked debrief/chain counts and graph filters", () => {
+    const events = [
+      { at: "t0", event: "graph", op: "node", id: "goal:target", kind: "goal", label: "https://app.example.com", data: {} },
+      { at: "t1", event: "graph", op: "node", id: "intent:info", kind: "intent", label: "information exposure", data: { status: "open", priority: 5, specialist: "analyst" } },
+      { at: "t2", event: "graph", op: "node", id: "intent:ac", kind: "intent", label: "access control", data: { status: "clean", priority: 9, specialist: "exploit", worker: "w4" } },
+      { at: "t3", event: "graph", op: "node", id: "intent:discover", kind: "intent", label: "discover surface", data: { status: "claimed", priority: 9, specialist: "recon", worker: "w2" } },
+      { at: "t4", event: "graph", op: "node", id: "intent:inj", kind: "intent", label: "injection", data: { status: "blocked", priority: 8, last_error: "502 upstream", blocked_by: ["intent:discover"] } },
+      { at: "t5", event: "graph", op: "node", id: "debrief:ac", kind: "debrief", label: "intent:ac", data: {} },
+      { at: "t6", event: "graph", op: "node", id: "chain:ac:0", kind: "chain", label: "Test cross-tenant BOLA", data: { source: "debrief:ac" } },
+      { at: "t7", event: "graph", op: "edge", source: "debrief:ac", target: "intent:ac", kind: "derived_from" },
+      { at: "t8", event: "graph", op: "edge", source: "debrief:ac", target: "chain:ac:0", kind: "unlocks" },
+      { at: "t9", event: "graph", op: "node", id: "hyp:1", kind: "hypothesis", label: "BOLA on /v1/user/{id}", data: { intent: "intent:ac", status: "closed" } },
+    ];
+    const items = investigationsByPriority(events);
+    expect(items.map((item) => item.id)).toEqual(["intent:discover", "intent:ac", "intent:inj", "intent:info"]);
+    const ac = items.find((item) => item.id === "intent:ac")!;
+    expect(ac.debriefCount).toBe(1);
+    expect(ac.chainCount).toBe(1);
+    expect(ac.hypothesisCount).toBe(1);
+    expect(ac.linkedIds).toEqual(expect.arrayContaining(["debrief:ac", "chain:ac:0", "hyp:1"]));
+
+    expect(items.filter((item) => matchesInvestigationFilter(item, "active")).map((i) => i.id)).toEqual(["intent:discover", "intent:info"]);
+    expect(items.filter((item) => matchesInvestigationFilter(item, "high")).map((i) => i.id)).toEqual(["intent:discover", "intent:ac", "intent:inj"]);
+    expect(items.filter((item) => matchesInvestigationFilter(item, "findings")).map((i) => i.id)).toEqual(["intent:ac"]);
+    expect(items.filter((item) => matchesInvestigationFilter(item, "blocked")).map((i) => i.id)).toEqual(["intent:inj"]);
+
+    const html = renderToStaticMarkup(createElement(SecondPlanner, { events, selectedId: "intent:ac" }));
+    const text = html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+    expect(text).toContain("Investigations by priority");
+    expect(text).toContain("P9");
+    expect(text).toContain("discover surface");
+    expect(text).toContain("access control");
+    expect(text).toContain("Connected nodes");
+    expect(html).toContain("<details");
   });
 });
