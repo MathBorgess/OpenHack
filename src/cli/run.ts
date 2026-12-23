@@ -62,16 +62,18 @@ export async function runCli(args: string[], injectedWorkspace?: LocalWorkspace)
     const view = await updater.view({check: true});
     if (positionals[1] === "check" && values.json) return json(view);
     if (!view.latest) throw new Error(view.error ?? "Could not check for updates. Check your connection and try again.");
-    if (!view.available) return console.log(`OpenHack ${view.current} is up to date.`);
-    if (positionals[1] === "check") return console.log(`OpenHack ${view.latest} is available. You have ${view.current}.\nRun: openhack update`);
+    const where = view.branch && view.commit ? `${view.current} (${view.branch} @ ${view.commit})` : view.current;
+    const sourceLabel = view.source ? `${view.source} (${view.latest})` : view.latest;
+    if (!view.available) return console.log(`OpenHack ${where} is up to date.`);
+    if (positionals[1] === "check") return console.log(`OpenHack ${sourceLabel} is available. You have ${where}.\nRun: openhack update`);
     const port = z.coerce.number().int().min(1).max(65535).parse(values.port ?? (await workspace.getConfiguration()).port);
     const dashboard = await getDashboardStatus(workspace, port);
     // Updating restarts the dashboard, which would stop work in progress.
     if (dashboard.activeScans > 0) throw new Error("A scan or pentest is running. Update when it finishes.");
     if (!view.canInstall) throw new Error(`${view.reason} To update, run: ${view.command}`);
-    console.log(view.command.startsWith("git ") ? "Updating this clone from main…" : `Downloading OpenHack ${view.latest}…`);
+    console.log(view.source ? `Updating this clone from ${view.source}…` : `Downloading OpenHack ${view.latest}…`);
     await updater.install();
-    console.log(`Updated OpenHack ${view.current} to ${view.latest}.`);
+    console.log(`Updated OpenHack ${where} to ${sourceLabel}.`);
     // Work may have started in the dashboard while this downloaded; restarting would stop it.
     const now = await getDashboardStatus(workspace, port);
     if (now.state === "running" && now.activeScans > 0) return console.log("A scan or pentest started in the dashboard meanwhile, so it was left running on the old version.\nWhen it finishes, run: openhack dashboard stop, then openhack");

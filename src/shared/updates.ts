@@ -15,9 +15,15 @@ export interface UpdateView {
   /** Share of the download received, 0 to 1. */
   progress?: number;
   error?: string;
+  /** Source checkout metadata when updating from this fork's git clone. */
+  branch?: string;
+  commit?: string;
+  source?: string;
 }
 export interface UpdateResponse { update: UpdateView }
-export const FORK_REMOTE = "https://github.com/MathBorgess/OpenHack.git";
+export const FORK_REPO = "MathBorgess/OpenHack";
+export const FORK_URL = `https://github.com/${FORK_REPO}`;
+export const FORK_REMOTE = `${FORK_URL}.git`;
 export const UPDATE_BRANCH = "main";
-export const INSTALL_COMMAND = `git clone ${FORK_REMOTE}`;
+export const INSTALL_COMMAND = `curl -fsSL https://raw.githubusercontent.com/${FORK_REPO}/${UPDATE_BRANCH}/install.sh | sh -s -- --source`;
 export const SOURCE_UPDATE_COMMAND = `git checkout ${UPDATE_BRANCH} && git pull --ff-only origin ${UPDATE_BRANCH} && bun install --frozen-lockfile && bun run build`;

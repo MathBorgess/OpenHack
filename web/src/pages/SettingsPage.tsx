@@ -339,8 +339,11 @@ function UpdatesCard({ settings, onChange }: { settings: SettingsView; onChange:
       if (patch.updateCheck !== undefined) void loadUpdate();
     } catch (failure) { setSaveError(errorMessage(failure)); }
   }
+  const versionLabel = view?.branch && view.commit
+    ? `OpenHack ${view.current} (${view.branch} @ ${view.commit})`
+    : `OpenHack ${view?.current ?? ""}`;
   const status = !view ? "" : target ? `Updating to ${target}…`
-    : view.available ? `Version ${view.latest} is available.`
+    : view.available ? `${view.source ? `${view.source} (` : "Version "}${view.latest}${view.source ? ")" : ""} is available.`
     : view.latest ? "You have the newest version." : "";
   return (
     <section className="settings-card">
@@ -352,7 +355,7 @@ function UpdatesCard({ settings, onChange }: { settings: SettingsView; onChange:
       <div className="settings-rows">
         <div className="settings-row">
           <div className="settings-row-text">
-            <span className="settings-row-title">OpenHack {view?.current ?? ""}</span>
+            <span className="settings-row-title">{versionLabel}</span>
             <span className="settings-row-desc" role="status">
               {status}
               {view?.available && !view.canInstall ? ` ${view.reason} Run ${view.command} in a terminal.` : ""}

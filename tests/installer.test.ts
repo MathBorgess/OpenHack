@@ -59,7 +59,8 @@ for (const [os, arch, target] of [["Darwin", "arm64", "darwin-arm64"], ["Darwin"
     expect(await readFile(binary, "utf8")).toContain("must not be run");
     expect((await stat(binary)).mode & 0o777).toBe(0o755);
     expect(await readFile(join(f.home, ".local/bin/openhack-licenses/BUN-LICENSE.md"), "utf8")).toContain("license fixture");
-    expect(await readFile(f.log, "utf8")).toContain(`/releases/download/v2.1.1/openhack-2.1.1-${target}.tar.gz`);
+    expect(await readFile(f.log, "utf8")).toContain(`https://github.com/MathBorgess/OpenHack/releases/download/v2.1.1/openhack-2.1.1-${target}.tar.gz`);
+    expect(await readFile(f.log, "utf8")).not.toContain("openhackai/OpenHack");
     expect(result.out).toContain('export PATH="$HOME/.local/bin:$PATH"');
   });
 }
@@ -97,4 +98,58 @@ test("installer supports custom directories and replaces an old binary", async (
   await writeFile(join(dir, "openhack"), "old");
   expect((await f.run(["--version", "v2.1.1", "--install-dir", dir])).code).toBe(0);
   expect(await readFile(join(dir, "openhack"), "utf8")).toContain("fixture executable");
+});
+
+test("installer --source clones MathBorgess/OpenHack main, builds with bun, and installs a wrapper", async () => {
+  const root = await mkdtemp(join(tmpdir(), "openhack-source-install-"));
+  roots.push(root);
+  const home = join(root, "home"), mocks = join(root, "mocks"), sourceDir = join(root, "clone dir"), binDir = join(root, "bin dir");
+  await mkdir(home); await mkdir(mocks); await mkdir(binDir);
+  const log = join(root, "commands.log");
+  await writeFile(join(mocks, "git"), `#!/bin/sh
+printf 'git %s\\n' "$*" >> "$TEST_CMD_LOG"
+if [ "$1" = "clone" ]; then
+  dest=""
+  for arg in "$@"; do dest="$arg"; done
+  mkdir -p "$dest/.git" "$dest/src/cli"
+  touch "$dest/src/cli/index.ts"
+  exit 0
+fi
+if [ "$1" = "-C" ] && [ "$3" = "status" ]; then
+  printf '%s' "$TEST_DIRTY"
+  exit 0
+fi
+exit 0
+`);
+  await writeFile(join(mocks, "bun"), `#!/bin/sh
+printf 'bun %s\\n' "$*" >> "$TEST_CMD_LOG"
+exit 0
+`);
+  await chmod(join(mocks, "git"), 0o755);
+  await chmod(join(mocks, "bun"), 0o755);
+
+  const run = async (args: string[], extra: Record<string, string> = {}) => {
+    const child = Bun.spawn(["/bin/sh", installer, ...args], {
+      env: { ...process.env, HOME: home, PATH: `${mocks}:${process.env.PATH}`, TEST_CMD_LOG: log, TEST_DIRTY: "", ...extra },
+      stdout: "pipe", stderr: "pipe",
+    });
+    const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    return { code, out, err };
+  };
+
+  const first = await run(["--source", "--dir", sourceDir, "--install-dir", binDir]);
+  expect(first.code).toBe(0);
+  const recorded = await readFile(log, "utf8");
+  expect(recorded).toContain(`git clone --branch main https://github.com/MathBorgess/OpenHack.git ${sourceDir}`);
+  expect(recorded).toContain("bun install --frozen-lockfile");
+  expect(recorded).toContain("bun run build");
+  const wrapper = await readFile(join(binDir, "openhack"), "utf8");
+  expect(wrapper).toContain(`exec bun '${sourceDir}/src/cli/index.ts' "$@"`);
+  expect((await stat(join(binDir, "openhack"))).mode & 0o777).toBe(0o755);
+  expect(first.out).toContain("MathBorgess/OpenHack@main");
+
+  // Re-running on a dirty clone refuses without overwriting anything.
+  const dirty = await run(["--source", "--dir", sourceDir, "--install-dir", binDir], { TEST_DIRTY: " M README.md\n" });
+  expect(dirty.code).not.toBe(0);
+  expect(dirty.err).toContain("uncommitted changes");
 });
