@@ -403,7 +403,7 @@ kbd,
   padding: 8px;
   flex-shrink: 0;
 }
-/* Footer links (OpenHack Pro, Docs, GitHub, Settings) are plain sidebar rows, then the theme switch. */
+/* Footer links (Docs, GitHub, Settings) are plain sidebar rows, then the theme switch. */
 .sidebar-footer {
   gap: 2px;
 }
