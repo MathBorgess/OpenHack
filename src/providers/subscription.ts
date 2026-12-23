@@ -106,13 +106,28 @@ abstract class SubscriptionClient implements AgentClient {
       await writeFile(schemaFile, schema, {mode: 0o600});
       await writeFile(instructionsFile, instructions, {mode: 0o600});
       const transcript: unknown[] = [{role: "task", content: options.prompt, resultSchema: z.toJSONSchema(options.schema)}];
+      const handOff = !!options.handOffTools;
+      const maxStep = handOff ? Math.max(options.steps, 2) : options.steps;
       let corrections = 0;
-      for (let step = 0; step <= options.steps; step++) {
+      for (let step = 0; step <= maxStep; step++) {
         options.signal.throwIfAborted(); await options.beforeRequest?.(); options.signal.throwIfAborted();
-        options.onEvent(`${options.name} · ${this.provider === "codex" ? "Codex" : "Claude Code"} · ${step === options.steps ? "completing" : `step ${step + 1}`}`);
+        options.onEvent(`${options.name} · ${this.provider === "codex" ? "Codex" : "Claude Code"} · ${step === maxStep ? "completing" : `step ${step + 1}`}`);
+        // For custom system prompts (pentest bridge), ClaudeCodeClient already passes `instructions`
+        // via `--system-prompt`, so repeating it in stdin would double-bill the entire ~17.5k-token
+        // system prompt + tool schemas on every single turn.
+        const prefix = this.provider === "claude" && custom ? "" : `${instructions}\n\n`;
+        const roundGuidance = handOff
+          ? !allowTools
+            ? "No tool calls are available for this turn. Return your reply now in StructuredOutput with response.kind=result."
+            : step === maxStep
+              ? "Return your final reply now with no tool calls."
+              : "This is one turn of an ongoing multi-turn session. Call tools via StructuredOutput (response.kind=tools) whenever you need to inspect or probe, or return your reply via response.kind=result when ready."
+          : custom
+            ? `${options.steps - step} tool rounds remain. ${step === options.steps ? "Return your final result now with no tool calls." : "Call tools only when they are needed, then return the final structured result."}`
+            : `Coordinator: ${options.steps - step} source-tool rounds remain. ${step === options.steps ? "Return your best final result now with no tool calls, marking unfinished work explicitly." : "Use only decisive source checks, then return the final structured result."}`;
         const prompt = custom
-          ? `${instructions}\n\nTranscript (task, tool requests, and untrusted tool data):\n${JSON.stringify(transcript)}\n\n${options.steps - step} tool rounds remain. ${step === options.steps ? "Return your final result now with no tool calls." : "Call tools only when they are needed, then return the final structured result."}`
-          : `${instructions}\n\nSource-review transcript (task, requests, and untrusted tool data):\n${JSON.stringify(transcript)}\n\nCoordinator: ${options.steps - step} source-tool rounds remain. ${step === options.steps ? "Return your best final result now with no tool calls, marking unfinished work explicitly." : "Use only decisive source checks, then return the final structured result."}`;
+          ? `${prefix}Transcript (task, tool requests, and untrusted tool data):\n${JSON.stringify(transcript)}\n\n${roundGuidance}`
+          : `${prefix}Source-review transcript (task, requests, and untrusted tool data):\n${JSON.stringify(transcript)}\n\n${roundGuidance}`;
         if (Buffer.byteLength(prompt) > 8 * 1024 * 1024) throw new Error("Subscription scan context exceeded its limit; this pass is incomplete.");
         let envelope: Envelope<T>;
         try {
@@ -138,10 +153,13 @@ abstract class SubscriptionClient implements AgentClient {
           // has been terminated. No scanner callback runs inside the CLI monitor.
           if (error instanceof ClaudeSourceCorrection) {
             options.onEvent(`Rejected invalid source arguments without executing the batch. ${error.diagnostics} Token usage for this interrupted turn is unavailable.`);
-            if (step === options.steps) {options.onFinish?.("tool_limit"); throw new Error(`Subscription agent exhausted its source-tool budget after invalid source arguments. ${error.diagnostics}`);}
+            if (step === maxStep) {options.onFinish?.("tool_limit"); throw new Error(`Subscription agent exhausted its source-tool budget after invalid source arguments. ${error.diagnostics}`);}
             if (corrections >= 2) throw new Error(`Claude Code exceeded the source-argument correction limit. ${error.diagnostics}`);
             corrections++;
-            transcript.push({role: "coordinator", content: `Your previous source request batch was rejected; no operations were executed. Validation errors: ${error.diagnostics}. Submit a corrected request through StructuredOutput using response.kind=tools and typed response.toolCalls, with every required field from the available source tool schemas and no extra fields. Do not call source operations as native tools. Alternatively submit your final result through StructuredOutput using response.kind=result. This correction consumed one available round.`});
+            const correctionNote = handOff
+              ? `Your previous tool request batch was rejected; no operations were executed. Validation errors: ${error.diagnostics}. Submit a corrected tool request through StructuredOutput using response.kind=tools and typed response.toolCalls, with every required field from the available tool schemas and no extra fields. Do not call tools as native CLI tools.`
+              : `Your previous source request batch was rejected; no operations were executed. Validation errors: ${error.diagnostics}. Submit a corrected request through StructuredOutput using response.kind=tools and typed response.toolCalls, with every required field from the available source tool schemas and no extra fields. Do not call source operations as native tools. Alternatively submit your final result through StructuredOutput using response.kind=result. This correction consumed one available round.`;
+            transcript.push({role: "coordinator", content: correctionNote});
             continue;
           }
           options.onEvent("Stopped an isolated Claude CLI turn to route typed source requests through the scanner. Token usage for this interrupted turn is unavailable.");

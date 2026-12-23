@@ -254,7 +254,18 @@ export class Bridge {
       });
       const created = Math.floor(Date.now() / 1000);
       const id = `chatcmpl-${randomBytes(8).toString("hex")}`;
-      const stats = { prompt_tokens: usage.input, completion_tokens: usage.output, total_tokens: usage.input + usage.output, prompt_tokens_details: { cached_tokens: usage.cached } };
+      // Interrupted native-tool handoffs (ClaudeSourceRequest) terminate the CLI before its final
+      // usage event; fall back to a conservative char-based estimate so the engine's context budget
+      // and compaction still see real prompt pressure instead of 0.
+      const toolChars = toolSet ? JSON.stringify(toolSet.definitions).length : 0;
+      const effectiveUsage = usage.input > 0
+        ? usage
+        : {
+          input: Math.max(1, Math.ceil((system.length + prompt.length + toolChars) / 4)),
+          output: calls?.length ? Math.max(1, Math.ceil(JSON.stringify(calls).length / 4)) : 0,
+          cached: 0,
+        };
+      const stats = { prompt_tokens: effectiveUsage.input, completion_tokens: effectiveUsage.output, total_tokens: effectiveUsage.input + effectiveUsage.output, prompt_tokens_details: { cached_tokens: effectiveUsage.cached } };
       if (calls?.length) {
         const toolCalls = calls.map((call, index) => ({ id: `call_${randomBytes(6).toString("hex")}_${index}`, type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) } }));
         return Response.json({ id, object: "chat.completion", created, model: target.model, choices: [{ index: 0, finish_reason: "tool_calls", message: { role: "assistant", content: null, tool_calls: toolCalls } }], usage: stats });

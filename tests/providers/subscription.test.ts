@@ -610,3 +610,42 @@ test("real non-newline conflicting tail invalidates known-argument correction", 
     expect(failure).toBeInstanceOf(ClaudeSourceCorrection); expect((failure as ClaudeSourceCorrection).recoverable).toBe(false);
   } finally {await rm(directory, {recursive: true, force: true});}
 }, 15000);
+
+test("Claude Code does not duplicate system instructions in stdin and handOffTools recovers from schema correction without claiming 0 tool rounds remain", async () => {
+  const requests: CliRequest[] = [];
+  const handed: { name: string; args: Record<string, unknown> }[][] = [];
+  let invocations = 0;
+  const auth = runner([], "claude");
+  const cli: CliRunner = async request => {
+    if (request.args.includes("status")) return auth(request);
+    requests.push(request);
+    invocations++;
+    if (invocations === 1) {
+      request.onStdoutLine!(isolatedClaudeInit);
+      request.onStdoutLine!(assistantTools([invalidKnownCall]));
+      throw new Error("Expected correction");
+    }
+    const stdout = claudeOutput(sourceEnvelope([{name: "read_file", args: {path: "app.ts", start: 1}}]));
+    for (const line of stdout.split("\n")) request.onStdoutLine!(line);
+    return {stdout, stderr: "", exitCode: 0};
+  };
+  await new ClaudeCodeClient("sonnet", "high", {runner: cli}).run(options({
+    system: "UNIQUE_PENTEST_SYSTEM_MARKER_9911",
+    steps: 1,
+    allowTools: true,
+    handOffTools(calls) { handed.push(calls); },
+    onTool() { throw new Error("bridge never executes tools"); },
+  }));
+  expect(requests).toHaveLength(2);
+  // System prompt goes in --system-prompt ONLY, never duplicated in stdin.
+  const sysIdx = requests[0]!.args.indexOf("--system-prompt");
+  expect(sysIdx).toBeGreaterThan(-1);
+  expect(requests[0]!.args[sysIdx + 1]).toContain("UNIQUE_PENTEST_SYSTEM_MARKER_9911");
+  expect(requests[0]!.input).not.toContain("UNIQUE_PENTEST_SYSTEM_MARKER_9911");
+  // Neither turn tells the model "1 tool rounds remain" or "0 tool rounds remain".
+  for (const req of requests) {
+    expect(req.input).not.toContain("tool rounds remain");
+  }
+  // Recovered from step-0 ClaudeSourceCorrection and handed the corrected tool call back.
+  expect(handed).toEqual([[{name: "read_file", args: {path: "app.ts", start: 1}}]]);
+});

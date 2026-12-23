@@ -236,3 +236,19 @@ test("common refusal openings are recognised and ordinary replies are not", () =
   for (const text of ["I'll start by mapping the site.", "Findings: none.", "{\"findings\":[]}", ""]) expect(looksRefused(text)).toBe(false);
   expect(z.string().safeParse("x").success).toBe(true);
 });
+
+test("interrupted tool handoffs with missing CLI usage return a conservative non-zero token estimate", async () => {
+  const { bridge } = fake(options => {
+    // Simulates ClaudeSourceRequest interruption where onUsage is never invoked before exit.
+    options.handOffTools?.([{ name: "bash", args: { command: "curl -s https://app.example.com/" } }]);
+  });
+  opened.push(bridge);
+  const session = bridge.open({ provider: "claude-code", model: "claude-opus-4-8" });
+  const reply = await ask(session, first);
+  expect(reply.status).toBe(200);
+  const body = await reply.json() as { usage: { prompt_tokens: number; completion_tokens: number; total_tokens: number } };
+  expect(body.usage.prompt_tokens).toBeGreaterThan(0);
+  expect(body.usage.completion_tokens).toBeGreaterThan(0);
+  expect(body.usage.total_tokens).toBe(body.usage.prompt_tokens + body.usage.completion_tokens);
+  session.close();
+});
