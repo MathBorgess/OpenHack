@@ -51,6 +51,14 @@ The official installer, `curl -fsSL https://install.openhack.com | sh`, puts the
 
 ### Install the cloned copy
 
+Quick install directly from this fork's `main` (clones `MathBorgess/OpenHack`, builds with Bun, and installs the `~/.local/bin/openhack` wrapper):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/MathBorgess/OpenHack/main/install.sh | sh -s -- --source
+```
+
+Or clone and wire it manually:
+
 ```sh
 git clone https://github.com/MathBorgess/OpenHack.git
 cd OpenHack
@@ -300,7 +308,7 @@ openhack update          # fetch main, rebuild this clone
 openhack update check    # only say whether main is ahead
 ```
 
-A cloned copy does not download an upstream release. `openhack update` refuses a dirty checkout, and it is refused while a scan or pentest is running. After a successful update, a running background dashboard restarts on the rebuilt copy. Scan data stays in your workspace.
+A cloned copy does not download an upstream release. `openhack update` always targets `main` on `MathBorgess/OpenHack` (even if `origin` points elsewhere), refuses a dirty checkout, and is refused while a scan or pentest is running. After a successful update, a running background dashboard restarts on the rebuilt copy. Scan data stays in your workspace.
 
 The check asks this fork's `origin/main` and sends nothing about you or your work. Turn it off in Settings, with `openhack config set updateCheck off`, or with `OPENHACK_NO_UPDATE_CHECK=1`; you can still update by hand.
 

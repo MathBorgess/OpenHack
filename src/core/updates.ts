@@ -3,14 +3,16 @@ import { createHash, createPublicKey, verify } from "node:crypto";
 import { constants, existsSync } from "node:fs";
 import { access, chmod, mkdir, mkdtemp, lstat, open, realpath, rename, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import { basename } from "node:path";
 import { z } from "zod";
 import { atomicJson, isMissing, privateDirectory, readRegular } from "./files";
 import { standalone as builtStandalone } from "../server/embedded";
 import { version as builtVersion } from "../../package.json";
-import { INSTALL_COMMAND, SOURCE_UPDATE_COMMAND, UPDATE_BRANCH, type UpdateView } from "../shared/updates";
+import { FORK_REMOTE, FORK_REPO, INSTALL_COMMAND, SOURCE_UPDATE_COMMAND, UPDATE_BRANCH, type UpdateView } from "../shared/updates";
 
-const LATEST_URL = "https://api.github.com/repos/MathBorgess/OpenHack/releases/latest";
-const DOWNLOAD_URL = "https://github.com/MathBorgess/OpenHack/releases/download";
+const LATEST_URL = `https://api.github.com/repos/${FORK_REPO}/releases/latest`;
+const DOWNLOAD_URL = `https://github.com/${FORK_REPO}/releases/download`;
+const FORK_REF = `refs/remotes/openhack-fork/${UPDATE_BRANCH}`;
 const NOTICES = ["LICENSE", "THIRD_PARTY_NOTICES.md", "BUN-LICENSE.md", "FONT-LICENSE.txt", "DEPENDENCY-LICENSES.txt"] as const;
 /**
  * The keys OpenHack signs its releases with (Ed25519 public keys). An update is installed only when one of
@@ -70,8 +72,23 @@ export interface UpdaterOptions {
   afterInstall?: () => Promise<void>;
   /** The git clone a source copy updates from. */
   sourceRoot?: string;
+  /** Override the fork remote URL (used by tests with a local bare repository). */
+  forkRemote?: string;
   git?: (args: string[], cwd: string) => Promise<string>;
   run?: (command: string, args: string[], cwd: string, timeoutMs: number) => Promise<void>;
+}
+
+/** True when a git remote URL points to this fork (HTTPS or SSH, case-insensitive). */
+export function isForkRemoteUrl(url: string, forkRepo: string = FORK_REPO): boolean {
+  const trimmed = url.trim().replace(/\/+$/, "");
+  if (!trimmed) return false;
+  const escaped = forkRepo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`^(?:https://github\\.com/|ssh://git@github\\.com/|git@github\\.com:)${escaped}(?:\\.git)?$`, "i").test(trimmed);
+}
+
+function bunExecutable(execPath: string, standalone: boolean): string {
+  if (!standalone && /^bun(?:\.exe)?$/i.test(basename(execPath))) return execPath;
+  return "bun";
 }
 
 /** The clone that holds this source copy, if this process is running from one. */
@@ -115,6 +132,7 @@ export class Updater {
   private readonly automatic: () => Promise<boolean>;
   private readonly afterInstall?: () => Promise<void>;
   private readonly sourceRoot?: string;
+  private readonly forkRemote: string;
   private readonly git: (args: string[], cwd: string) => Promise<string>;
   private readonly run: (command: string, args: string[], cwd: string, timeoutMs: number) => Promise<void>;
   private latest?: string;
@@ -123,6 +141,9 @@ export class Updater {
   private checking?: Promise<boolean>;
   private sourceAvailable = false;
   private sourceBuildFailed = false;
+  private sourceBranch?: string;
+  private sourceCommit?: string;
+  private resolvedRemote?: { remote: string; ref: string; isOrigin: boolean };
   private state: UpdateView["state"] = "idle";
   private progress?: number;
   private error?: string;
@@ -138,6 +159,7 @@ export class Updater {
     this.automatic = options.automatic ?? (async () => process.env.OPENHACK_NO_UPDATE_CHECK !== "1");
     this.afterInstall = options.afterInstall;
     this.sourceRoot = options.sourceRoot ?? (this.standalone ? undefined : sourceCheckoutRoot());
+    this.forkRemote = options.forkRemote ?? FORK_REMOTE;
     this.git = options.git ?? runGit;
     this.run = options.run ?? runIn;
   }
@@ -191,15 +213,76 @@ export class Updater {
     await atomicJson(this.cachePath, { checkedAt: this.checkedAt, latest: this.latest });
   }
 
+  /** Resolves the remote pointing to MathBorgess/OpenHack so updates never pull upstream by mistake. */
+  private async resolveForkRemote(root: string): Promise<{ remote: string; ref: string; isOrigin: boolean }> {
+    const matchesFork = (url: string) => {
+      const normalized = url.trim().replace(/\/+$/, "");
+      return normalized === this.forkRemote.replace(/\/+$/, "") || isForkRemoteUrl(normalized);
+    };
+    const originUrl = await this.git(["remote", "get-url", "origin"], root).then(out => out.trim()).catch(() => undefined);
+    if (originUrl === "") {
+      // A real `git remote get-url origin` never exits 0 with an empty URL; treat stubbed mocks as origin.
+      return { remote: "origin", ref: `origin/${UPDATE_BRANCH}`, isOrigin: true };
+    }
+    if (originUrl === undefined) {
+      const listed = await this.git(["remote", "-v"], root).catch(() => undefined);
+      if (listed === undefined) {
+        return { remote: "origin", ref: `origin/${UPDATE_BRANCH}`, isOrigin: true };
+      }
+      for (const line of listed.split("\n")) {
+        const match = /^(\S+)\s+(\S+)\s+\(fetch\)/.exec(line.trim());
+        if (match && matchesFork(match[2]!)) {
+          const name = match[1]!;
+          return { remote: name, ref: name === "origin" ? `origin/${UPDATE_BRANCH}` : `${name}/${UPDATE_BRANCH}`, isOrigin: name === "origin" };
+        }
+      }
+      return { remote: this.forkRemote, ref: FORK_REF, isOrigin: false };
+    }
+    if (matchesFork(originUrl)) {
+      return { remote: "origin", ref: `origin/${UPDATE_BRANCH}`, isOrigin: true };
+    }
+    const listed = await this.git(["remote", "-v"], root).catch(() => "");
+    for (const line of listed.split("\n")) {
+      const match = /^(\S+)\s+(\S+)\s+\(fetch\)/.exec(line.trim());
+      if (match && matchesFork(match[2]!)) {
+        const name = match[1]!;
+        return { remote: name, ref: `${name}/${UPDATE_BRANCH}`, isOrigin: false };
+      }
+    }
+    return { remote: this.forkRemote, ref: FORK_REF, isOrigin: false };
+  }
+
+  private sourceUpdateCommand(): string {
+    if (!this.resolvedRemote || this.resolvedRemote.isOrigin) return SOURCE_UPDATE_COMMAND;
+    return `git fetch ${this.resolvedRemote.remote} ${UPDATE_BRANCH} && git checkout -B ${UPDATE_BRANCH} FETCH_HEAD && bun install --frozen-lockfile && bun run build`;
+  }
+
   private async readSourceStatus(fetchRemote: boolean): Promise<void> {
     const root = this.sourceRoot;
     if (!root) throw new Error("This copy is not a git clone of the fork.");
-    if (fetchRemote) await this.git(["fetch", "origin", UPDATE_BRANCH], root);
-    const remote = (await this.git(["rev-parse", `origin/${UPDATE_BRANCH}`], root)).trim();
+    const target = await this.resolveForkRemote(root);
+    this.resolvedRemote = target;
+    if (fetchRemote) {
+      if (target.isOrigin) {
+        await this.git(["fetch", "origin", `+refs/heads/${UPDATE_BRANCH}:refs/remotes/origin/${UPDATE_BRANCH}`], root)
+          .catch(() => this.git(["fetch", "origin", UPDATE_BRANCH], root));
+      } else {
+        const refspec = target.ref.startsWith("refs/")
+          ? `+refs/heads/${UPDATE_BRANCH}:${target.ref}`
+          : `+refs/heads/${UPDATE_BRANCH}:refs/remotes/${target.remote}/${UPDATE_BRANCH}`;
+        await this.git(["fetch", target.remote, refspec], root);
+      }
+    }
+    const remote = (
+      await this.git(["rev-parse", target.ref], root)
+        .catch(() => (fetchRemote ? this.git(["rev-parse", "FETCH_HEAD"], root) : Promise.resolve("")))
+    ).trim();
     const local = (await this.git(["rev-parse", "HEAD"], root)).trim();
     const branch = (await this.git(["rev-parse", "--abbrev-ref", "HEAD"], root)).trim();
-    if (!remote) throw new Error("origin/main is missing.");
+    if (!remote) throw new Error(`${FORK_REPO} ${UPDATE_BRANCH} is missing.`);
     this.latest = remote.slice(0, 7);
+    this.sourceBranch = branch || undefined;
+    this.sourceCommit = local ? local.slice(0, 7) : undefined;
     this.sourceAvailable = branch !== UPDATE_BRANCH || local !== remote || this.sourceBuildFailed;
   }
 
@@ -230,12 +313,15 @@ export class Updater {
       available: this.standalone ? !!this.latest && newer(this.latest, this.current) : this.sourceAvailable,
       canInstall: installable.ok,
       ...(installable.ok ? {} : { reason: installable.reason }),
-      command: this.standalone ? INSTALL_COMMAND : SOURCE_UPDATE_COMMAND,
+      command: this.standalone ? INSTALL_COMMAND : this.sourceUpdateCommand(),
       ...(this.checkedAt ? { checkedAt: this.checkedAt } : {}),
       automatic,
       state: this.state,
       ...(this.progress !== undefined ? { progress: this.progress } : {}),
       ...(this.error ? { error: this.error } : {}),
+      ...(!this.standalone && this.sourceBranch ? { branch: this.sourceBranch } : {}),
+      ...(!this.standalone && this.sourceCommit ? { commit: this.sourceCommit } : {}),
+      ...(!this.standalone ? { source: `${FORK_REPO}@${UPDATE_BRANCH}` } : {}),
     };
   }
 
@@ -253,7 +339,7 @@ export class Updater {
     let work: string | undefined;
     try {
       const installable = await this.installable();
-      if (!installable.ok) throw new Error(`${installable.reason} To update, run: ${this.standalone ? INSTALL_COMMAND : SOURCE_UPDATE_COMMAND}`);
+      if (!installable.ok) throw new Error(`${installable.reason} To update, run: ${this.standalone ? INSTALL_COMMAND : this.sourceUpdateCommand()}`);
       await this.load();
       if (!(await this.check())) throw new Error(this.standalone ? "Could not reach GitHub (network)." : "Could not reach this fork's main (network).");
       if (!this.standalone) {
@@ -305,25 +391,53 @@ export class Updater {
     return this.view();
   }
 
-  /** Fast-forwards this clone to origin/main, then reinstalls and rebuilds it. */
+  /** Fast-forwards this clone to MathBorgess/OpenHack's main, then reinstalls and rebuilds it. */
   private async installSource(): Promise<void> {
     const root = this.sourceRoot;
     if (!root) throw new Error(`This copy is not a git clone. Install it with: ${INSTALL_COMMAND}`);
     if (!this.sourceAvailable) throw new Error("OpenHack is already up to date.");
+    const target = this.resolvedRemote ?? await this.resolveForkRemote(root);
     this.state = "installing"; this.progress = undefined;
-    const previous = (await this.git(["rev-parse", "HEAD"], root)).trim();
+    const previousHead = (await this.git(["rev-parse", "HEAD"], root)).trim();
+    const previousBranch = (await this.git(["rev-parse", "--abbrev-ref", "HEAD"], root).catch(() => "")).trim();
+    const previousMain = (await this.git(["rev-parse", "--verify", `refs/heads/${UPDATE_BRANCH}`], root).catch(() => "")).trim();
+    const bun = bunExecutable(this.execPath, this.standalone);
     try {
-      await this.git(["checkout", UPDATE_BRANCH], root);
-      await this.git(["pull", "--ff-only", "origin", UPDATE_BRANCH], root);
-      await this.run("bun", ["install", "--frozen-lockfile"], root, 10 * 60_000);
-      await this.run("bun", ["run", "build"], root, 10 * 60_000);
+      let switchedToExistingMain = false;
+      try {
+        await this.git(["checkout", UPDATE_BRANCH], root);
+        switchedToExistingMain = true;
+      } catch {
+        // Local main branch may not exist yet in a single-branch or feature-branch clone.
+        await this.git(["checkout", "-b", UPDATE_BRANCH, target.ref], root);
+      }
+      if (switchedToExistingMain) {
+        if (target.isOrigin) {
+          await this.git(["pull", "--ff-only", "origin", UPDATE_BRANCH], root);
+        } else {
+          await this.git(["merge", "--ff-only", target.ref], root);
+        }
+      }
+      await this.run(bun, ["install", "--frozen-lockfile"], root, 10 * 60_000);
+      await this.run(bun, ["run", "build"], root, 10 * 60_000);
     } catch (error) {
       this.sourceBuildFailed = true;
-      if (previous) await this.git(["checkout", "--force", previous], root).catch(() => {});
+      if (previousBranch === UPDATE_BRANCH && previousHead) {
+        await this.git(["checkout", UPDATE_BRANCH], root).catch(() => {});
+        await this.git(["reset", "--hard", previousHead], root).catch(() => {});
+      } else if (previousBranch && previousBranch !== "HEAD") {
+        await this.git(["checkout", "--force", previousBranch], root).catch(() => {});
+        if (previousMain) await this.git(["branch", "-f", UPDATE_BRANCH, previousMain], root).catch(() => {});
+        else await this.git(["branch", "-D", UPDATE_BRANCH], root).catch(() => {});
+      } else if (previousHead) {
+        await this.git(["checkout", "--force", previousHead], root).catch(() => {});
+      }
       throw error;
     }
     this.sourceBuildFailed = false;
     this.sourceAvailable = false;
+    this.sourceBranch = UPDATE_BRANCH;
+    this.sourceCommit = this.latest;
     this.state = this.afterInstall ? "restarting" : "installed";
   }
 

@@ -3,7 +3,7 @@ import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { RELEASE_KEYS, Updater, newer, releaseTarget, signedByOpenHack, signedMessage } from "../src/core/updates";
+import { RELEASE_KEYS, Updater, isForkRemoteUrl, newer, releaseTarget, signedByOpenHack, signedMessage } from "../src/core/updates";
 import { startDashboard, type DashboardWorkspace } from "../src/server";
 
 const roots: string[] = [];
@@ -238,4 +238,99 @@ test("nothing new starts in the dashboard while an update is installing", async 
   expect((await fetch(`${base}/health`)).status).not.toBe(409);
   updater.busy = false;
   expect((await fetch(`${base}/scans`, { method: "POST", headers, body: JSON.stringify({ path: "/fixture" }) })).status).not.toBe(409);
+});
+
+test("isForkRemoteUrl accepts only MathBorgess/OpenHack GitHub URLs", () => {
+  expect(isForkRemoteUrl("https://github.com/MathBorgess/OpenHack.git")).toBe(true);
+  expect(isForkRemoteUrl("https://github.com/mathborgess/openhack")).toBe(true);
+  expect(isForkRemoteUrl("git@github.com:MathBorgess/OpenHack.git")).toBe(true);
+  expect(isForkRemoteUrl("ssh://git@github.com/MathBorgess/OpenHack.git")).toBe(true);
+  expect(isForkRemoteUrl("https://github.com/openhackai/OpenHack.git")).toBe(false);
+  expect(isForkRemoteUrl("https://evil.example/MathBorgess/OpenHack.git")).toBe(false);
+});
+
+test("real git clone updates from MathBorgess/OpenHack main even from a feature branch, wrong origin, or rollback", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "openhack-git-update-")));
+  roots.push(root);
+  const gitSync = (args: string[], cwd: string) => {
+    const out = Bun.spawnSync(["git", ...args], {
+      cwd,
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "Test", GIT_AUTHOR_EMAIL: "test@example.com",
+        GIT_COMMITTER_NAME: "Test", GIT_COMMITTER_EMAIL: "test@example.com",
+      },
+    });
+    expect(out.exitCode).toBe(0);
+    return out.stdout.toString("utf8").trim();
+  };
+
+  // Seed bare fork repo (simulating MathBorgess/OpenHack) and an unrelated bare upstream repo.
+  const forkBare = join(root, "fork.git");
+  const upstreamBare = join(root, "upstream.git");
+  const seed = join(root, "seed");
+  await mkdir(forkBare); await mkdir(upstreamBare); await mkdir(seed);
+  gitSync(["init", "--bare", "--initial-branch=main"], forkBare);
+  gitSync(["init", "--bare", "--initial-branch=main"], upstreamBare);
+  gitSync(["init", "--initial-branch=main"], seed);
+  await writeFile(join(seed, "version.txt"), "v1\n");
+  gitSync(["add", "."], seed);
+  gitSync(["commit", "-m", "v1"], seed);
+  gitSync(["remote", "add", "fork", forkBare], seed);
+  gitSync(["remote", "add", "upstream", upstreamBare], seed);
+  gitSync(["push", "fork", "main"], seed);
+  gitSync(["push", "upstream", "main"], seed);
+
+  // Clone from fork, switch to a feature branch, then advance fork main to v2 (while upstream stays at v1).
+  const clone = join(root, "clone");
+  gitSync(["clone", forkBare, clone], root);
+  gitSync(["checkout", "-b", "feature/work"], clone);
+  await writeFile(join(seed, "version.txt"), "v2-from-fork-main\n");
+  gitSync(["add", "."], seed);
+  gitSync(["commit", "-m", "v2"], seed);
+  const forkV2 = gitSync(["rev-parse", "HEAD"], seed);
+  gitSync(["push", "fork", "main"], seed);
+
+  // 1. Update from a feature branch when origin is the fork -> switches to main and fast-forwards to v2.
+  const built: string[] = [];
+  const home1 = join(root, "home1");
+  const updater1 = new Updater({
+    home: home1, version: "2.1.1", standalone: false, sourceRoot: clone, forkRemote: forkBare,
+    run: async (_cmd, args) => { built.push(args.join(" ")); },
+  });
+  const checked = await updater1.view({ check: true });
+  expect(checked).toMatchObject({ available: true, canInstall: true, latest: forkV2.slice(0, 7), branch: "feature/work" });
+  await updater1.install();
+  expect(gitSync(["rev-parse", "--abbrev-ref", "HEAD"], clone)).toBe("main");
+  expect(gitSync(["rev-parse", "HEAD"], clone)).toBe(forkV2);
+  expect(await readFile(join(clone, "version.txt"), "utf8")).toBe("v2-from-fork-main\n");
+  expect(built).toEqual(["install --frozen-lockfile", "run build"]);
+
+  // 2. Advance fork main to v3, point clone's origin to upstream (v1) -> updater still pulls v3 from forkRemote!
+  await writeFile(join(seed, "version.txt"), "v3-from-fork-main\n");
+  gitSync(["add", "."], seed);
+  gitSync(["commit", "-m", "v3"], seed);
+  const forkV3 = gitSync(["rev-parse", "HEAD"], seed);
+  gitSync(["push", "fork", "main"], seed);
+  gitSync(["remote", "set-url", "origin", upstreamBare], clone);
+
+  // 2a. If build fails, rollback cleanly restores main to forkV2 without leaving detached HEAD.
+  const failing = new Updater({
+    home: join(root, "home-fail"), version: "2.1.1", standalone: false, sourceRoot: clone, forkRemote: forkBare,
+    run: async (_cmd, args) => { if (args.includes("build")) throw new Error("build exploded"); },
+  });
+  await expect(failing.install()).rejects.toThrow("build exploded");
+  expect(gitSync(["rev-parse", "--abbrev-ref", "HEAD"], clone)).toBe("main");
+  expect(gitSync(["rev-parse", "HEAD"], clone)).toBe(forkV2);
+
+  // 2b. Succeeding build fast-forwards main to forkV3 from forkRemote, ignoring upstream origin!
+  const updater2 = new Updater({
+    home: join(root, "home2"), version: "2.1.1", standalone: false, sourceRoot: clone, forkRemote: forkBare,
+    run: async () => {},
+  });
+  expect(await updater2.view({ check: true })).toMatchObject({ available: true, latest: forkV3.slice(0, 7) });
+  await updater2.install();
+  expect(gitSync(["rev-parse", "--abbrev-ref", "HEAD"], clone)).toBe("main");
+  expect(gitSync(["rev-parse", "HEAD"], clone)).toBe(forkV3);
+  expect(await readFile(join(clone, "version.txt"), "utf8")).toBe("v3-from-fork-main\n");
 });

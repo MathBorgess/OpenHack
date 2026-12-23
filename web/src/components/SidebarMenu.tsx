@@ -2,7 +2,7 @@ import { File, GitHub, IconNavSettings, Monitor, Moon, Sun } from "./nucleo-icon
 
 const LINKS = [
   { href: "https://openhack.com/docs", label: "Docs", Icon: File },
-  { href: "https://github.com/openhackai/OpenHack", label: "GitHub", Icon: GitHub },
+  { href: "https://github.com/MathBorgess/OpenHack", label: "GitHub", Icon: GitHub },
 ] as const;
 
 export type ThemeChoice = "system" | "light" | "dark";
