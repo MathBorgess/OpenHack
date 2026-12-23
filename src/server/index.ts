@@ -408,7 +408,7 @@ export function startDashboard(options: DashboardOptions): Bun.Server<void> {
           if (!emptyBodySchema.safeParse(await body(request)).success) throw new HttpError(400, "Provider refresh expects an empty JSON object.");
           return json({ providers: await workspace.refreshProviders() });
         }
-        const modelsRoute = path.match(/^\/api\/providers\/(openai|anthropic|morph|codex|claude-code|custom:[a-f0-9-]{36})\/models$/);
+        const modelsRoute = path.match(/^\/api\/providers\/(openai|anthropic|morph|notholy|codex|claude-code|custom:[a-f0-9-]{36})\/models$/);
         if (modelsRoute) {
           if (method !== "GET") throw new HttpError(405, "Method not allowed.");
           const provider = modelsRoute[1] as ProviderRef;
@@ -421,7 +421,7 @@ export function startDashboard(options: DashboardOptions): Bun.Server<void> {
           try { return json({ models: await workspace.renewClaudeCodeModels() }); }
           catch (failure) { throw new HttpError(502, failure instanceof Error ? failure.message : "Claude Code could not renew its models."); }
         }
-        const credentialRoute = path.match(/^\/api\/providers\/(openai|anthropic|morph|custom:[a-f0-9-]{36})\/credentials$/);
+        const credentialRoute = path.match(/^\/api\/providers\/(openai|anthropic|morph|notholy|custom:[a-f0-9-]{36})\/credentials$/);
         if (credentialRoute) {
           if (method !== "POST" && method !== "DELETE") throw new HttpError(405, "Method not allowed.");
           const provider = credentialRoute[1] as CredentialProvider;

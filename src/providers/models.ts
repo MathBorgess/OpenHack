@@ -2,7 +2,7 @@ import { mkdtemp, readdir, rename, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { MORPH_BASE_URL, isCustomRef, type CustomEndpoint, type ProviderId, type ProviderRef, type ProviderModel } from "../shared/providers";
+import { MORPH_BASE_URL, NOTHOLY_BASE_URL, NOTHOLY_MODELS, isCustomRef, type CustomEndpoint, type ProviderId, type ProviderRef, type ProviderModel } from "../shared/providers";
 import { endpointRequest } from "./chat-completions";
 import { runCli, subscriptionEnvironment, type CliRunner } from "./cli-process";
 import { MAX_LIST_BYTES, readJsonLimited } from "./bounded-json";
@@ -31,6 +31,7 @@ export async function listProviderModels(provider: ProviderRef, options: ModelLi
     case "openai": return openAIModels(options.key, request, signal);
     case "anthropic": return anthropicModels(options.key, request, signal);
     case "morph": return morphModels(options.key, request, signal);
+    case "notholy": return notHolyModels(options.key, request, signal);
     case "codex": return codexModels(options.runner ?? runCli, signal);
     case "claude-code": return claudeCodeModels(options.runner ?? runCli, signal, options.claudeConfigDir ?? process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"));
   }
@@ -150,6 +151,39 @@ async function morphModels(key: string | undefined, request: NonNullable<ModelLi
     if (parent && !parent.model.tools) return [];
     return [{ id, label: parent ? `${parent.model.label} ${parent.suffix}` : id }];
   });
+}
+
+/**
+ * NotHoly models: always exposes the curated abliterated catalog with display labels,
+ * validates the API key via GET /v1/models (rejecting HTTP 401), and appends any extra
+ * models returned by the endpoint. Falls back to the curated list on non-401 listing errors.
+ */
+async function notHolyModels(key: string | undefined, request: NonNullable<ModelListOptions["request"]>, signal: AbortSignal): Promise<ProviderModel[]> {
+  if (!key) throw new Error("Connect a NotHoly API key to list its models.");
+  const curated = [...NOTHOLY_MODELS];
+  const seen = new Set(curated.map(model => model.id));
+  let response: Response;
+  try {
+    response = await request(`${NOTHOLY_BASE_URL}/models`, { headers: { Authorization: `Bearer ${key}` }, redirect: "error", signal });
+  } catch {
+    return curated;
+  }
+  if (response.status === 401) {
+    await response.body?.cancel().catch(() => {});
+    throw new KeyRejectedError("NotHoly rejected the API key. Check it and try again.");
+  }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    return curated;
+  }
+  const body = z.object({ data: z.array(z.object({ id: z.string() }).passthrough()) }).safeParse(await readJsonLimited(response, MAX_LIST_BYTES).catch(() => null));
+  if (!body.success) return curated;
+  for (const model of body.data.data) {
+    if (!model.id || seen.has(model.id)) continue;
+    seen.add(model.id);
+    curated.push({ id: model.id, label: model.id });
+  }
+  return curated;
 }
 
 /** GET {baseUrl}/models on the custom endpoint (OpenAI's list shape). */

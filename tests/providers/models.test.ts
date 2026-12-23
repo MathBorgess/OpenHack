@@ -204,3 +204,47 @@ test("when Claude Code writes no new list, renewing fails and the earlier list i
   await expect(renewClaudeCodeCatalog({ runner: missing, claudeConfigDir: config })).rejects.toThrow("earlier list is kept");
   expect(await readdir(catalog)).toEqual(["org-account-ccd.json"]);
 });
+
+test("NotHoly lists its five curated abliterated models, merges extra API models, falls back on 503, and rejects 401", async () => {
+  const { KeyRejectedError } = await import("../../src/providers/models");
+  const { NOTHOLY_BASE_URL, NOTHOLY_MODELS, providerDefinitions } = await import("../../src/shared/providers");
+  const { effectiveCredentials } = await import("../../src/core/credentials");
+
+  expect(NOTHOLY_BASE_URL).toBe("https://api.notholy.com/v1");
+  expect(providerDefinitions.notholy.defaultModel).toBe("notholy-vector");
+  expect(NOTHOLY_MODELS.map(m => m.id)).toEqual([
+    "notholy-vector",
+    "notholy-specter",
+    "notholy-pulse",
+    "notholy-wraith",
+    "notholy-shade",
+  ]);
+  expect(effectiveCredentials({}, { NOTHOLY_API_KEY: "nh-env-key" }).notholy).toBe("nh-env-key");
+
+  let seenUrl = "";
+  let seenAuth = "";
+  const listed = await listProviderModels("notholy", {
+    key: "nh-test-key",
+    request: async (url, init) => {
+      seenUrl = url;
+      seenAuth = new Headers(init?.headers).get("authorization") ?? "";
+      return Response.json({ data: [{ id: "notholy-specter" }, { id: "notholy-extra" }] });
+    },
+  });
+  expect(seenUrl).toBe("https://api.notholy.com/v1/models");
+  expect(seenAuth).toBe("Bearer nh-test-key");
+  expect(listed).toEqual([...NOTHOLY_MODELS, { id: "notholy-extra", label: "notholy-extra" }]);
+
+  const fallback = await listProviderModels("notholy", {
+    key: "nh-test-key",
+    request: async () => new Response("unavailable", { status: 503 }),
+  });
+  expect(fallback).toEqual([...NOTHOLY_MODELS]);
+
+  const rejected = listProviderModels("notholy", {
+    key: "nh-bad-key",
+    request: async () => new Response("unauthorized", { status: 401 }),
+  });
+  await rejected.catch(error => expect(error).toBeInstanceOf(KeyRejectedError));
+  await expect(rejected).rejects.toThrow("NotHoly rejected the API key.");
+});
