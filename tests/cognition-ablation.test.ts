@@ -6,7 +6,7 @@ import { CognitionChoice, CognitionSummary, ExperimentBadge } from "../web/src/p
 import { SecondPlanner } from "../web/src/pages/pentests/SecondPlanner";
 import { graphFromEvents, provenanceOf } from "../web/src/pages/pentests/RunGraph";
 import {
-  cognitionEnabled, experimentFromToggle, experimentLabel, experimentOf, findingBuckets,
+  allowlistProposals, cognitionEnabled, experimentFromToggle, experimentLabel, experimentOf, findingBuckets,
   metacognitiveSignals, plannerTrail, sanitizeActivityText, sanitizeActivityValue, sanitizeSetup,
   unexploredSurface,
 } from "../web/src/pages/pentests/cognition";
@@ -71,6 +71,9 @@ describe("ARTEX-FULL dashboard ablation", () => {
       report: { experiment: { preset: "artex_full", cognition: true, artex_sha: "abc" } },
       engagement: { experiment: { preset: "baseline", cognition: false } },
     })).toEqual({ preset: "artex_full", cognition: true });
+    expect(experimentOf({
+      engagement: { experiment: { preset: "artex_full", cognition: true } },
+    })).toBeUndefined();
   });
 
   test("execution consent still starts unticked and the run starts only from that dialog", async () => {
@@ -101,7 +104,7 @@ describe("ARTEX-FULL dashboard ablation", () => {
     expect(provenanceOf(graph.nodes.get("hyp:1")!)).toEqual({ writer: "worker", intent: "auth", evidence: "e1" });
   });
 
-  test("the second-planner view is read-only and draws disabled HITL controls", () => {
+  test("the second-planner view draws HITL controls that stay inactive until a live intent is selected", () => {
     const html = renderToStaticMarkup(createElement(SecondPlanner, {
       events: [
         { at: "t1", event: "planner", action: "emitted", intent: "auth", reason: "login untested" },
@@ -116,6 +119,7 @@ describe("ARTEX-FULL dashboard ablation", () => {
       },
     }));
     const text = html.replace(/<[^>]+>/g, " ");
+    expect(text).toContain("Operator communication");
     expect(text).toContain("Planner decision trail");
     expect(text).toContain("emitted");
     expect(text).toContain("refused");
@@ -128,6 +132,7 @@ describe("ARTEX-FULL dashboard ablation", () => {
     expect(text).toContain("Steer");
     expect(text).toContain("Kill");
     expect(text).toContain("Resume from this node");
+    expect(text).toContain("Operator communication");
     expect(html).toMatch(/disabled/);
     expect(html).not.toMatch(/Launch pentest|Resume last run|Run again/);
   });
@@ -142,7 +147,21 @@ describe("ARTEX-FULL dashboard ablation", () => {
       target_url: "https://staging.example.com",
       mailbox: { token: "ohmb_secret", addresses: ["a@inbox.example"] },
       mailbox_addresses: ["a@inbox.example"],
-    })).toEqual({ target_url: "https://staging.example.com", mailbox_addresses: ["a@inbox.example"] });
+      authorization: { authorized_by: "Acme", reference: "SOW-12", confirmed: true, token: "secret" },
+    })).toEqual({
+      target_url: "https://staging.example.com",
+      mailbox_addresses: ["a@inbox.example"],
+      authorization: { authorized_by: "Acme", reference: "SOW-12", confirmed: true },
+    });
+  });
+
+  test("a later finding event moves a live candidate into its settled bucket", () => {
+    const buckets = findingBuckets([
+      { at: "t1", event: "candidate", title: "Open redirect" },
+      { at: "t2", event: "finding", finding: { title: "Open redirect", validation: "validated" } },
+    ]);
+    expect(buckets.candidate).toEqual([]);
+    expect(buckets.validated).toEqual(["Open redirect"]);
   });
 
   test("planner trail, finding buckets, unexplored surface and signals read the recorded events", () => {
@@ -157,5 +176,54 @@ describe("ARTEX-FULL dashboard ablation", () => {
     expect(findingBuckets(events).candidate).toEqual(["Open redirect"]);
     expect(unexploredSurface(events).debriefPivots).toEqual(["/admin"]);
     expect(metacognitiveSignals(events)[0]?.name).toBe("stagnation");
+  });
+
+  test("allowlist proposals recover from ok:false, preserve rejectedBy, and stay gated by PentestConsentDialog", async () => {
+    const baseEvents = [
+      {
+        at: "t1", event: "graph", op: "node", id: "capability:allowlist:osint_provider:crt.sh",
+        kind: "capability", label: "allowlist osint_provider: crt.sh",
+        data: { proposal: "allowlist", host: "crt.sh", allowlist_kind: "osint_provider", status: "pending", reason: "CT lookup", evidence: "root domain" },
+      },
+      {
+        at: "t2", event: "hitl", action: "approve_allowlist", host: "crt.sh",
+        allowlist_kind: "osint_provider", proposal_id: "capability:allowlist:osint_provider:crt.sh", status: "queued",
+      },
+      {
+        at: "t3", event: "hitl", action: "approve_allowlist", host: "crt.sh",
+        allowlist_kind: "osint_provider", proposal_id: "capability:allowlist:osint_provider:crt.sh", ok: false, reason: "transient error",
+      },
+    ];
+    const afterFailure = allowlistProposals(baseEvents);
+    expect(afterFailure).toHaveLength(1);
+    expect(afterFailure[0]).toMatchObject({
+      host: "crt.sh", kind: "osint_provider", status: "pending", queuedAction: undefined, error: "transient error",
+    });
+
+    const afterReject = allowlistProposals([
+      ...baseEvents,
+      {
+        at: "t4", event: "hitl", action: "reject_allowlist", host: "crt.sh",
+        allowlist_kind: "osint_provider", proposal_id: "capability:allowlist:osint_provider:crt.sh",
+        ok: true, rejected_by: "Dr. Researcher",
+      },
+    ]);
+    expect(afterReject[0]).toMatchObject({ status: "rejected", rejectedBy: "Dr. Researcher", error: undefined });
+
+    const html = renderToStaticMarkup(createElement(SecondPlanner, {
+      events: baseEvents,
+      live: true,
+      pentestId: "11111111-1111-1111-1111-111111111111",
+      runId: "22222222-2222-2222-2222-222222222222",
+      targets: ["app.example.com"],
+    }));
+    const text = html.replace(/<[^>]+>/g, " ");
+    expect(text).toContain("Allowlist proposals");
+    expect(text).toContain("Approve crt.sh");
+    expect(text).toContain("transient error");
+
+    const source = await Bun.file("web/src/pages/pentests/SecondPlanner.tsx").text();
+    expect(source).toContain("setPendingAllowlist(proposal)");
+    expect(source.match(/approve_allowlist/g)?.length).toBe(2);
   });
 });
