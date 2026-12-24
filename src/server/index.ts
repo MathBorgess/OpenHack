@@ -32,7 +32,7 @@ export type DashboardAccount = Pick<OpenHackAccount, "view" | "startSignIn" | "s
 export type DashboardPentests = Pick<LocalPentests,
   "list" | "get" | "create" | "update" | "remove" | "runs" | "getRun" | "startRun" | "cancelRun" |
   "findings" | "updateFinding" | "setup" | "startDocker" | "prepare" | "runActivity" | "reportMarkdown" | "runFindings" | "resumeRun" | "switchRunModel" |
-  "answerSoundwave" | "hitlCommand"
+  "answerSoundwave" | "hitlCommand" | "revertModelFallback"
 >;
 
 /** Pentest forms show the first validation message, which names the field to fix. */
@@ -80,6 +80,10 @@ const switchModelSchema = z.object({
   model: z.object({ provider: z.string().trim().min(1).max(200), name: z.string().trim().min(1).max(200) }).strict(),
   confirmed: z.literal(true),
   maxTurns: z.number().int().min(0).max(200).optional(),
+}).strict();
+const revertFallbackSchema = z.object({
+  role: z.string().trim().min(1).max(80),
+  confirmed: z.literal(true),
 }).strict();
 const soundwaveAnswerSchema = z.object({ id: z.string().trim().min(3).max(40), answer: z.string().trim().min(1).max(500) }).strict();
 const hitlCommandSchema = z.object({
@@ -347,7 +351,7 @@ export function startDashboard(options: DashboardOptions): Bun.Server<void> {
             if (!parsed.success) throw new HttpError(400, "A HITL command expects an action and confirmed consent.");
             return json(await pentests.hitlCommand(hitlMatch[1]!, hitlMatch[2]!, parsed.data));
           }
-          const runMatch = path.match(/^\/api\/pentests\/([a-f0-9-]{36})\/runs(?:\/([a-f0-9-]{36})(?:\/(cancel|resume|switch-model))?)?$/);
+          const runMatch = path.match(/^\/api\/pentests\/([a-f0-9-]{36})\/runs(?:\/([a-f0-9-]{36})(?:\/(cancel|resume|switch-model|revert-fallback))?)?$/);
           if (runMatch) {
             const id = runMatch[1]!, runId = runMatch[2], action = runMatch[3];
             if (!runId && method === "GET") return json({ runs: await pentests.runs(id) });
@@ -367,6 +371,11 @@ export function startDashboard(options: DashboardOptions): Bun.Server<void> {
               if (!switched.success) throw new HttpError(400, "Switching models requires a model choice and confirmed consent.");
               server.timeout(request, 0);
               return json(await pentests.switchRunModel(id, runId, switched.data), 202);
+            }
+            if (runId && action === "revert-fallback" && method === "POST") {
+              const reverted = revertFallbackSchema.safeParse(await body(request));
+              if (!reverted.success) throw new HttpError(400, "Reverting a fallback requires a role and confirmed consent.");
+              return json({ run: await pentests.revertModelFallback(id, runId, reverted.data) });
             }
             if (runId && action === "cancel" && method === "POST") {
               if (!emptyBodySchema.safeParse(await body(request)).success) throw new HttpError(400, "Stopping a pentest expects an empty JSON object.");
