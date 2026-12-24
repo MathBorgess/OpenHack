@@ -31,7 +31,7 @@ export type DashboardAccount = Pick<OpenHackAccount, "view" | "startSignIn" | "s
 
 export type DashboardPentests = Pick<LocalPentests,
   "list" | "get" | "create" | "update" | "remove" | "runs" | "getRun" | "startRun" | "cancelRun" |
-  "findings" | "updateFinding" | "setup" | "startDocker" | "prepare" | "runActivity" | "reportMarkdown" | "runFindings" | "resumeRun" |
+  "findings" | "updateFinding" | "setup" | "startDocker" | "prepare" | "runActivity" | "reportMarkdown" | "runFindings" | "resumeRun" | "switchRunModel" |
   "answerSoundwave" | "hitlCommand"
 >;
 
@@ -64,13 +64,21 @@ class HttpError extends Error {
 const resumeSchema = z.object({ steps: z.number().int().min(1).max(30).optional() }).strict();
 const credentialSchema = z.object({ key: z.string().trim().min(1).max(8192).regex(/^[^\s\u0000-\u001f\u007f]+$/) }).strict();
 const emptyBodySchema = z.object({}).strict();
-/** Starting a pentest run: nothing, or a model swap and/or per-intent turn cap override. */
+/** Starting a pentest run: nothing, or a model swap, turn cap override, and/or carryLearnings toggle. */
 const startRunSchema = z.object({
   model: z.object({ provider: z.string().trim().min(1).max(200), name: z.string().trim().min(1).max(200) }).strict().optional(),
   maxTurns: z.number().int().min(0).max(200).optional(),
+  carryLearnings: z.boolean().optional(),
 }).strict();
-/** Resuming a pentest run: nothing, or an optional per-intent turn cap override. */
+/** Resuming a pentest run: nothing, or an optional model swap and/or per-intent turn cap override. */
 const resumeRunSchema = z.object({
+  model: z.object({ provider: z.string().trim().min(1).max(200), name: z.string().trim().min(1).max(200) }).strict().optional(),
+  maxTurns: z.number().int().min(0).max(200).optional(),
+}).strict();
+/** Switching provider/model during a live run (requires confirmed consent). */
+const switchModelSchema = z.object({
+  model: z.object({ provider: z.string().trim().min(1).max(200), name: z.string().trim().min(1).max(200) }).strict(),
+  confirmed: z.literal(true),
   maxTurns: z.number().int().min(0).max(200).optional(),
 }).strict();
 const soundwaveAnswerSchema = z.object({ id: z.string().trim().min(3).max(40), answer: z.string().trim().min(1).max(500) }).strict();
@@ -339,7 +347,7 @@ export function startDashboard(options: DashboardOptions): Bun.Server<void> {
             if (!parsed.success) throw new HttpError(400, "A HITL command expects an action and confirmed consent.");
             return json(await pentests.hitlCommand(hitlMatch[1]!, hitlMatch[2]!, parsed.data));
           }
-          const runMatch = path.match(/^\/api\/pentests\/([a-f0-9-]{36})\/runs(?:\/([a-f0-9-]{36})(?:\/(cancel|resume))?)?$/);
+          const runMatch = path.match(/^\/api\/pentests\/([a-f0-9-]{36})\/runs(?:\/([a-f0-9-]{36})(?:\/(cancel|resume|switch-model))?)?$/);
           if (runMatch) {
             const id = runMatch[1]!, runId = runMatch[2], action = runMatch[3];
             if (!runId && method === "GET") return json({ runs: await pentests.runs(id) });
@@ -351,8 +359,14 @@ export function startDashboard(options: DashboardOptions): Bun.Server<void> {
             if (runId && !action && method === "GET") return json({ run: await pentests.getRun(id, runId) });
             if (runId && action === "resume" && method === "POST") {
               const resumed = resumeRunSchema.safeParse(await body(request));
-              if (!resumed.success) throw new HttpError(400, "Resuming a pentest expects an empty JSON object or a maxTurns override.");
+              if (!resumed.success) throw new HttpError(400, "Resuming a pentest expects an empty JSON object, a model choice, or a maxTurns override.");
               return json({ run: await pentests.resumeRun(id, runId, resumed.data) }, 202);
+            }
+            if (runId && action === "switch-model" && method === "POST") {
+              const switched = switchModelSchema.safeParse(await body(request));
+              if (!switched.success) throw new HttpError(400, "Switching models requires a model choice and confirmed consent.");
+              server.timeout(request, 0);
+              return json(await pentests.switchRunModel(id, runId, switched.data), 202);
             }
             if (runId && action === "cancel" && method === "POST") {
               if (!emptyBodySchema.safeParse(await body(request)).success) throw new HttpError(400, "Stopping a pentest expects an empty JSON object.");

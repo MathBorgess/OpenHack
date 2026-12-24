@@ -13,7 +13,7 @@ export class SubscriptionLimitError extends Error {
   }
 }
 
-export type FailureKind = "busy" | "signed-out" | "other";
+export type FailureKind = "busy" | "signed-out" | "refusal" | "other";
 export class SubscriptionFailure extends Error {
   constructor(message: string, readonly kind: FailureKind) { super(message); this.name = "SubscriptionFailure"; }
 }
@@ -22,6 +22,7 @@ const WINDOWS = new Set(["five_hour", "seven_day", "seven_day_opus", "seven_day_
 const LIMIT = /usage limit|hit your (?:\w+ )?limit|limit reached|out of (?:usage|credits)|quota (?:exceeded|exhausted)|insufficient_quota/i;
 const BUSY = /overloaded|service unavailable|temporarily unavailable/i;
 const SIGNED_OUT = /not logged in|please run \/login|log ?in again|invalid (?:api )?key|authentication_error|unauthorized/i;
+const REFUSAL = /safeguards flagged|safety classifier|model_refusal|content(?: filtering)? policy|usage policy|refused to (?:answer|complete|assist)/i;
 /** The longest wait read from a message: a bad or far-off reset is treated as unknown rather than slept on. */
 const MAX_RESET_SECONDS = 30 * 24 * 3600;
 
@@ -50,6 +51,7 @@ export function classifyCliFailure(provider: "codex" | "claude", lines: readonly
   let status: number | undefined;
   const texts: string[] = [stderr];
   let failed = false;
+  let refused = false;
   for (const line of lines) {
     let event: Record<string, unknown> | undefined;
     try { event = record(JSON.parse(line)); } catch { continue; }
@@ -59,6 +61,25 @@ export function classifyCliFailure(provider: "codex" | "claude", lines: readonly
       if (info?.status === "rejected") {
         const resetsAt = number(info.resetsAt);
         rejected = { ...(resetsAt !== undefined ? { resetsAt } : {}), ...(typeof info.rateLimitType === "string" && WINDOWS.has(info.rateLimitType) ? { window: info.rateLimitType } : {}) };
+      }
+    } else if (event.type === "system" && typeof event.subtype === "string" && /refusal/i.test(event.subtype)) {
+      refused = true;
+      failed = true;
+    } else if (event.type === "assistant") {
+      const message = record(event.message);
+      const isApiError = event.isApiErrorMessage === true || event.isApiError === true;
+      if (message?.stop_reason === "refusal") {
+        refused = true;
+        failed = true;
+      }
+      if (isApiError || message?.stop_reason === "refusal") {
+        failed = true;
+        if (Array.isArray(message?.content)) {
+          for (const part of message.content) {
+            const block = record(part);
+            if (typeof block?.text === "string") texts.push(block.text);
+          }
+        }
       }
     } else if (event.type === "result" && (event.is_error === true || event.subtype !== "success")) {
       failed = true;
@@ -82,5 +103,6 @@ export function classifyCliFailure(provider: "codex" | "claude", lines: readonly
   }
   if (status === 529 || status === 503 || BUSY.test(text)) return new SubscriptionFailure(`${label} says the service is busy${status ? ` (HTTP ${status})` : ""}.`, "busy");
   if (status === 401 || status === 403 || SIGNED_OUT.test(text)) return new SubscriptionFailure(`${label} is not signed in, or its login was rejected. Sign in again with ${provider === "codex" ? "codex login" : "claude /login"}.`, "signed-out");
+  if (refused || REFUSAL.test(text)) return new SubscriptionFailure(`${label}'s safety classifier refused this turn.`, "refusal");
   return failed ? new SubscriptionFailure(`${label} could not complete this request${status ? ` (HTTP ${status})` : ""}.`, "other") : undefined;
 }

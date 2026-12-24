@@ -33,6 +33,8 @@ export interface BridgeSession {
   baseUrl: string;
   /** The per-run key. */
   token: string;
+  /** Live hot-swap to another subscription provider/model for subsequent turns on this same run. */
+  updateTarget?(next: BridgeTarget): boolean;
   close(): void;
 }
 export interface BridgeOptions {
@@ -375,7 +377,7 @@ export class Bridge {
   private isNonFallbackError(error: unknown, signal: AbortSignal): boolean {
     if (signal.aborted) return true;
     if (error instanceof SubscriptionLimitError) return true;
-    if (error instanceof SubscriptionFailure && error.kind === "signed-out") return true;
+    if (error instanceof SubscriptionFailure && (error.kind === "signed-out" || error.kind === "refusal")) return true;
     if (error instanceof BridgeError) return true;
     return false;
   }
@@ -462,6 +464,15 @@ export class Bridge {
     return {
       baseUrl: `http://127.0.0.1:${server.port}/v1`,
       token,
+      updateTarget: (next: BridgeTarget): boolean => {
+        if (closed || !this.sessions.has(key)) return false;
+        const prev = this.sessions.get(key);
+        this.sessions.set(key, next);
+        if (!prev || prev.provider !== next.provider || prev.model !== next.model) {
+          this.destroyClaudePool(key);
+        }
+        return true;
+      },
       close: () => {
         if (closed) return;
         closed = true;
@@ -516,7 +527,11 @@ export class Bridge {
       if (error instanceof BridgeError) return this.fail(error.status, error.message, error.code);
       // The reason the CLI gave, in a fixed vocabulary: the engine waits out a usage limit and stops on a signed-out login.
       if (error instanceof SubscriptionLimitError) return this.fail(429, error.message, "usage_limit_reached", { ...(error.resetsAt ? { reset_at: error.resetsAt } : {}), ...(error.window ? { window: error.window } : {}) });
-      if (error instanceof SubscriptionFailure) return this.fail(error.kind === "busy" ? 503 : error.kind === "signed-out" ? 401 : 502, error.message, error.kind === "signed-out" ? "subscription_signed_out" : undefined);
+      if (error instanceof SubscriptionFailure) {
+        const status = error.kind === "busy" ? 503 : error.kind === "signed-out" ? 401 : error.kind === "refusal" ? 400 : 502;
+        const code = error.kind === "signed-out" ? "subscription_signed_out" : error.kind === "refusal" ? "turn_refused" : undefined;
+        return this.fail(status, error.message, code);
+      }
       return this.fail(502, error instanceof Error ? error.message : "The subscription could not answer.");
     }
   }
@@ -689,6 +704,11 @@ export class Bridge {
         throw new BridgeError(400, "The model declined this security test.", "cyber_policy");
       }
       return Response.json({ id, object: "chat.completion", created, model: target.model, choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: answer } }], usage: stats });
+    } catch (error) {
+      if (error instanceof SubscriptionFailure && error.kind === "refusal") {
+        throw new BridgeError(400, error.message, firstTurn && allowTools ? "cyber_policy" : "turn_refused");
+      }
+      throw error;
     } finally { clearTimeout(timer); }
   }
 }
