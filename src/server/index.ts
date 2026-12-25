@@ -86,8 +86,14 @@ const revertFallbackSchema = z.object({
   confirmed: z.literal(true),
 }).strict();
 const soundwaveAnswerSchema = z.object({ id: z.string().trim().min(3).max(40), answer: z.string().trim().min(1).max(500) }).strict();
+// The two operator actions that only NARROW the run — rejecting an allowlist proposal and denying a
+// recon-gate path — may arrive without a consent tick. Every other action requires confirmed:true.
+const HITL_CONSENT_EXEMPT = new Set(["reject_allowlist", "gate_deny"]);
 const hitlCommandSchema = z.object({
-  action: z.enum(["steer", "kill", "resume", "message", "approve_allowlist", "reject_allowlist"]),
+  action: z.enum([
+    "steer", "kill", "resume", "message", "approve_allowlist", "reject_allowlist",
+    "gate_explore", "gate_deny", "gate_chaining", "gate_suggest", "gate_proceed",
+  ]),
   intent: z.string().trim().min(1).max(200).optional(),
   focus: z.string().trim().max(500).optional(),
   reason: z.string().trim().max(300).optional(),
@@ -96,9 +102,14 @@ const hitlCommandSchema = z.object({
   allowlistKind: z.enum(["target_scope", "osint_provider"]).optional(),
   proposalId: z.string().trim().min(1).max(200).startsWith("capability:allowlist:").optional(),
   approvedBy: z.string().trim().min(1).max(200).optional(),
+  // Recon-gate decisions: pathId names a candidate capability:reconpath:* node; target is an
+  // optional free-text route/class for a denial; priority tunes a seeded intent.
+  pathId: z.string().trim().min(1).max(200).optional(),
+  target: z.string().trim().max(300).optional(),
+  priority: z.number().int().min(0).max(10).optional(),
   confirmed: z.boolean(),
 }).strict().superRefine((data, ctx) => {
-  if (data.action !== "reject_allowlist" && data.confirmed !== true) {
+  if (!HITL_CONSENT_EXEMPT.has(data.action) && data.confirmed !== true) {
     ctx.addIssue({ code: "custom", path: ["confirmed"], message: "Consent confirmation is required." });
   }
   if (data.action === "approve_allowlist") {
@@ -107,6 +118,15 @@ const hitlCommandSchema = z.object({
   }
   if (data.action === "reject_allowlist" && !data.host && !data.proposalId) {
     ctx.addIssue({ code: "custom", path: ["host"], message: "host or proposalId is required for reject_allowlist." });
+  }
+  if ((data.action === "gate_explore" || data.action === "gate_chaining") && !data.pathId) {
+    ctx.addIssue({ code: "custom", path: ["pathId"], message: "pathId is required for this recon-gate action." });
+  }
+  if (data.action === "gate_deny" && !data.pathId && !data.target) {
+    ctx.addIssue({ code: "custom", path: ["pathId"], message: "pathId or target is required for gate_deny." });
+  }
+  if (data.action === "gate_suggest" && !data.text) {
+    ctx.addIssue({ code: "custom", path: ["text"], message: "text is required for gate_suggest." });
   }
 });
 
