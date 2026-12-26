@@ -78,9 +78,17 @@ describe("ARTEX-FULL dashboard ablation", () => {
       report: { experiment: { preset: "artex_full", cognition: true, artex_sha: "abc" } },
       engagement: { experiment: { preset: "baseline", cognition: false } },
     })).toEqual({ preset: "artex_full", cognition: true });
+    // While a run is live, report.experiment and setup are not populated yet, so the saved engagement
+    // resolves the preset — this is what makes the live badge, Second Planner and operator chat render
+    // correctly instead of defaulting to Baseline.
     expect(experimentOf({
       engagement: { experiment: { preset: "artex_full", cognition: true } },
-    })).toBeUndefined();
+    })).toEqual({ preset: "artex_full", cognition: true });
+    // A genuine baseline engagement still resolves to Baseline (no Second Planner); nothing stays undefined.
+    expect(experimentOf({
+      engagement: { experiment: { preset: "baseline", cognition: false } },
+    })).toEqual({ preset: "baseline", cognition: false });
+    expect(experimentOf({})).toBeUndefined();
   });
 
   test("execution consent still starts unticked and the run starts only from that dialog", async () => {
