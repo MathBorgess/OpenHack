@@ -9,8 +9,8 @@ import { SecondPlanner } from "../web/src/pages/pentests/SecondPlanner";
 import { activeSeconds } from "../web/src/pages/pentests/timing";
 import { graphFromEvents, provenanceOf } from "../web/src/pages/pentests/RunGraph";
 import {
-  allowlistProposals, cognitionEnabled, experimentFromToggle, experimentLabel, experimentOf, findingBuckets,
-  investigationsByPriority, matchesInvestigationFilter, metacognitiveSignals, plannerTrail,
+  allowlistProposals, cognitionEnabled, controlCycles, experimentFromToggle, experimentLabel, experimentOf, findingBuckets,
+  focusAreas, investigationsByPriority, matchesInvestigationFilter, metacognitiveSignals, plannerTrail,
   sanitizeActivityText, sanitizeActivityValue, sanitizeSetup, soundwaveChatMessages, unexploredSurface,
 } from "../web/src/pages/pentests/cognition";
 
@@ -201,6 +201,56 @@ describe("ARTEX-FULL dashboard ablation", () => {
     expect(findingBuckets(events).candidate).toEqual(["Open redirect"]);
     expect(unexploredSurface(events).debriefPivots).toEqual(["/admin"]);
     expect(metacognitiveSignals(events)[0]?.name).toBe("stagnation");
+  });
+
+  test("control cycles surface the planner's reason nodes with cited evidence and produced intents", () => {
+    const events = [
+      {
+        at: "t1", event: "graph", op: "node", id: "reason:cyc-1", kind: "reason",
+        label: "deepen the idor lead; stop switching surfaces",
+        data: { cites: ["fact:idor", "signal:shallow_switching:1"], produced: ["intent:verify-idor"], ks: "planner", actions: { steered: 1 } },
+      },
+      // The intent the cycle produced carries its own grounding for the trail.
+      {
+        at: "t2", event: "graph", op: "node", id: "intent:verify-idor", kind: "intent",
+        label: "verify idor", data: { planner_action: "emitted", reason: "grounded in the scanner lead", cites: ["fact:idor"] },
+      },
+    ];
+    const cycles = controlCycles(events);
+    expect(cycles).toHaveLength(1);
+    expect(cycles[0]?.orientation).toContain("deepen the idor lead");
+    expect(cycles[0]?.cites).toEqual(["fact:idor", "signal:shallow_switching:1"]);
+    expect(cycles[0]?.produced).toEqual(["intent:verify-idor"]);
+    expect(cycles[0]?.actions).toEqual({ steered: 1 });
+    // The produced intent's grounding reaches the per-intent trail too.
+    const emitted = plannerTrail(events).find((item) => item.intentId === "intent:verify-idor");
+    expect(emitted?.reason).toContain("grounded in the scanner lead");
+    expect(emitted?.cites).toEqual(["fact:idor"]);
+    // The baseline board (no reason nodes) yields no control cycles.
+    expect(controlCycles([{ at: "t1", event: "graph", op: "node", id: "intent:x", kind: "intent", label: "x", data: {} }])).toEqual([]);
+  });
+
+  test("focus areas surface the operator's interest mapped onto the families, weighted and read-only", () => {
+    const events = [
+      { at: "t0", event: "graph", op: "node", id: "goal:1", kind: "goal", label: "https://staging.example.com", data: {} },
+      {
+        at: "t1", event: "graph", op: "node", id: "focus-area:business-logic", kind: "fact",
+        label: "interest (business logic): coupon stacking",
+        data: { observer: "goals", source: "operator", family: "business logic", focus_area: true, weight: 3, hint: "coupon stacking and checkout totals" },
+      },
+      {
+        at: "t2", event: "graph", op: "node", id: "focus-area:access-control", kind: "fact",
+        label: "interest (access control): admin panel",
+        data: { observer: "goals", source: "operator", family: "access control", focus_area: true, weight: 1, hint: "admin panel reach" },
+      },
+    ];
+    const areas = focusAreas(events);
+    // Sorted by weight descending; carries family + hint + weight.
+    expect(areas.map((a) => a.family)).toEqual(["business logic", "access control"]);
+    expect(areas[0]?.weight).toBe(3);
+    expect(areas[0]?.hint).toContain("coupon stacking");
+    // The baseline board (no focus-area facts) surfaces nothing.
+    expect(focusAreas([{ at: "t0", event: "graph", op: "node", id: "intent:x", kind: "intent", label: "x", data: {} }])).toEqual([]);
   });
 
   test("allowlist proposals recover from ok:false, preserve rejectedBy, and stay gated by PentestConsentDialog", async () => {
