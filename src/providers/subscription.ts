@@ -86,7 +86,7 @@ abstract class SubscriptionClient implements AgentClient {
       const executionRules = custom
         ? !allowTools ? "No tools are available for this turn."
           : this.provider === "claude"
-          ? `The only native tool you may invoke is StructuredOutput. Use StructuredOutput only to submit the response envelope described below. The names ${toolNames} are NOT native tools: they are values for entries in the envelope's toolCalls array. To call one, submit StructuredOutput with response.kind=tools and the request in response.toolCalls, then finish this invocation. OpenHack runs it and supplies the result in a later invocation.`
+          ? `The only native tool you may invoke is StructuredOutput. Always wrap every tool call (including ${toolNames}) inside StructuredOutput with response.kind="tools" and response.toolCalls, then finish this invocation so your session and prompt cache persist across turns. Never invoke any of ${toolNames} as a native CLI tool; OpenHack runs them in the sandbox and returns the output on the next turn.`
           : "Do not use any native CLI tools."
         : !allowTools
         ? "No native or scanner source tools are available for this pass."
@@ -95,8 +95,13 @@ abstract class SubscriptionClient implements AgentClient {
         : "Do not use any native CLI tools.";
       const compactToolSummary = toolSet.definitions
         .map(tool => {
-          const props = (tool.parameters as { properties?: Record<string, unknown> } | undefined)?.properties ?? {};
-          const keys = Object.keys(props).join(", ");
+          const props = (tool.parameters as { properties?: Record<string, { type?: string; items?: { type?: string } }> } | undefined)?.properties ?? {};
+          const keys = Object.entries(props)
+            .map(([k, v]) => {
+              const t = v?.type === "array" ? `${v.items?.type ?? "string"}[]` : v?.type;
+              return t ? `${k}: ${t}` : k;
+            })
+            .join(", ");
           const desc = (tool.description ?? "").replace(/\s+/g, " ").trim().slice(0, 110);
           return `- ${tool.name}(${keys})${desc ? `: ${desc}` : ""}`;
         })
@@ -130,9 +135,11 @@ abstract class SubscriptionClient implements AgentClient {
         const roundGuidance = handOff
           ? !allowTools
             ? "No tool calls are available for this turn. Return your reply now in StructuredOutput with response.kind=result."
-            : step === maxStep
-              ? "Return your final reply now with no tool calls."
-              : "This is one turn of an ongoing multi-turn session. Call tools via StructuredOutput (response.kind=tools) whenever you need to inspect or probe, or return your reply via response.kind=result when ready."
+            : correctionNotes.length > 0
+              ? "Submit your corrected tool call via StructuredOutput (response.kind=tools with real JSON arrays for array parameters, never JSON-encoded strings) or return your final reply via response.kind=result."
+              : step === maxStep
+                ? "Return your final reply now with no tool calls."
+                : "This is one turn of an ongoing multi-turn session. Call tools via StructuredOutput (response.kind=tools) whenever you need to inspect or probe, or return your reply via response.kind=result when ready."
           : custom
             ? `${options.steps - step} tool rounds remain. ${step === options.steps ? "Return your final result now with no tool calls." : "Call tools only when they are needed, then return the final structured result."}`
             : `Coordinator: ${options.steps - step} source-tool rounds remain. ${step === options.steps ? "Return your best final result now with no tool calls, marking unfinished work explicitly." : "Use only decisive source checks, then return the final structured result."}`;
@@ -179,7 +186,12 @@ abstract class SubscriptionClient implements AgentClient {
           // runCli rejects only after the child has closed and its process group
           // has been terminated. No scanner callback runs inside the CLI monitor.
           if (error instanceof ClaudeSourceCorrection) {
-            options.onEvent(`Rejected invalid source arguments without executing the batch. ${error.diagnostics} Token usage for this interrupted turn is unavailable.`);
+            if (error.meta?.usage && error.meta.usage.input > 0) {
+              options.onUsage(error.meta.usage.input, error.meta.usage.output, error.meta.usage.cached);
+              options.onEvent(`Rejected invalid source arguments without executing the batch. ${error.diagnostics}`);
+            } else {
+              options.onEvent(`Rejected invalid source arguments without executing the batch. ${error.diagnostics} Token usage for this interrupted turn is unavailable.`);
+            }
             if (step === maxStep) {options.onFinish?.("tool_limit"); throw new Error(`Subscription agent exhausted its source-tool budget after invalid source arguments. ${error.diagnostics}`);}
             if (corrections >= 2) throw new Error(`Claude Code exceeded the source-argument correction limit. ${error.diagnostics}`);
             corrections++;
@@ -190,7 +202,12 @@ abstract class SubscriptionClient implements AgentClient {
             correctionNotes.push(correctionNote);
             continue;
           }
-          options.onEvent("Stopped an isolated Claude CLI turn to route typed source requests through the scanner. Token usage for this interrupted turn is unavailable.");
+          if (error.meta?.usage && error.meta.usage.input > 0) {
+            options.onUsage(error.meta.usage.input, error.meta.usage.output, error.meta.usage.cached);
+            options.onEvent("Stopped an isolated Claude CLI turn to route typed source requests through the scanner.");
+          } else {
+            options.onEvent("Stopped an isolated Claude CLI turn to route typed source requests through the scanner. Token usage for this interrupted turn is unavailable.");
+          }
           envelope = {toolCalls: error.calls, result: null};
         }
         if (confirmedSessionId && turnCliSession) {

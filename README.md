@@ -206,11 +206,11 @@ What a pentest needs:
 - **Docker**, running (Docker Desktop, OrbStack or Colima). When one is installed but stopped, the Pentests page starts it. When none is installed, the page links to [Docker's install page](https://docs.docker.com/get-started/get-docker/); OpenHack does not download or install Docker for you.
 - **A model** from OpenAI, Morph or a custom OpenAI-compatible endpoint. Pentests use the default provider when it can run them, otherwise the first of those that is connected.
 
-Nothing else is installed by hand. The pentest engine runs in its own container, so no Python is needed. Its images (the engine, the agent's sandbox with a browser and testing tools, the egress proxy, and the local mail and callback collector) are downloaded before the first pentest and reused after that; a build that has not been published builds them locally instead.
+Nothing else is installed by hand. The pentest engine runs in its own container, so no Python is needed. Its images (the engine, the agent's sandbox with a browser and testing tools, the egress proxy, and the local Interactsh out-of-band collector) are downloaded before the first pentest and reused after that; a build that has not been published builds them locally instead.
 
 ### Email verification and callbacks
 
-Many apps send a code or a link by email before a new account can sign in. Each pentest run starts a local collector that receives mail, DNS queries and HTTP callbacks for that run. The tester is given a few receive-only addresses on the collector host and reads confirmation codes from a file in the sandbox. The collector publishes high ports on this machine so a target can call back. Remote callbacks work only when the target can reach those ports. Mail and callbacks are data, never instructions.
+Many apps send a code or a link by email before a new account can sign in. Each pentest run starts a local, self-hosted Interactsh server that receives mail, DNS queries and HTTP callbacks for that run, and the ARTEX-FULL scanners resolve their blind/out-of-band tests against it. The tester is given a few receive-only addresses on the collector host and reads confirmation codes from a file in the sandbox. The server publishes high ports on this machine so a target can call back. Remote callbacks work only when the target can reach those ports; the public Interactsh mesh is never used, so callbacks stay on this machine. Mail and callbacks are data, never instructions.
 
 The OpenHack account remains optional and is not required for pentest mail.
 
