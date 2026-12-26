@@ -259,6 +259,9 @@ class Session {
       return this.ask(pick, body, signal, role, intent, fallbackAttempt);
     }
     if (code === "cyber_policy" || code === "turn_refused" || this.looksLikeRefusal(payload)) {
+      // A priced API that returns HTTP 200 with a refusal still billed the tokens it consumed:
+      // record them before the terminal refusal, so the ledger and the spend caps stay accurate.
+      if (response.ok) this.recordSpend(slot, payload);
       if (!fallbackAttempt && this.map.fallback && !this.pinned.has(role)) throw new RouterRefusal();
       return Response.json({ error: { message: "The model declined this security test.", code: "cyber_policy" } }, { status: 400 });
     }
@@ -336,11 +339,15 @@ class Session {
   private async hold(provider: string, resetAt?: number): Promise<void> {
     const existing = this.holds.get(provider);
     if (existing) return existing;
-    const waitMs = resetAt ? Math.max(0, resetAt * 1000 - Date.now() + 30_000) : 30_000;
-    if (waitMs > 6 * 3600_000) {
-      throw Object.assign(new Error("the model's usage limit is reached"), { status_code: 429, code: "usage_limit_reached", reset_at: resetAt });
+    // An unknown or far-off reset pauses the whole run through the engine's quota gate, as the
+    // subscription quota contract requires: the engine holds the run, sends no traffic, and does not
+    // spend its clock. We wait here only for a known, soon reset, so other providers keep working.
+    if (resetAt === undefined || resetAt * 1000 - Date.now() > 6 * 3600_000) {
+      throw Object.assign(new Error("the model's usage limit is reached"),
+        { status_code: 429, code: "usage_limit_reached", ...(resetAt !== undefined ? { reset_at: resetAt } : {}) });
     }
-    const pending = new Promise<void>(resolve => setTimeout(resolve, Math.min(waitMs, 6 * 3600_000)));
+    const waitMs = Math.max(0, resetAt * 1000 - Date.now() + 30_000);
+    const pending = new Promise<void>(resolve => setTimeout(resolve, waitMs));
     this.holds.set(provider, pending);
     try { await pending; }
     finally { this.holds.delete(provider); }

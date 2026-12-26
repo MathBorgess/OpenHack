@@ -111,3 +111,65 @@ test("quota on one provider does not look like a cyber_policy fallback", async (
     await router.stop();
   }
 });
+
+test("an unknown usage-limit reset pauses the run via the engine instead of polling", async () => {
+  let hits = 0;
+  const fakeFetch = (async () => {
+    hits += 1;
+    return Response.json({ error: { message: "limit", code: "usage_limit_reached" } }, { status: 429 });
+  }) as unknown as typeof fetch;
+  const router = new ModelRouter({ fetch: fakeFetch });
+  const session = router.open({
+    defaultPick: { provider: "openai", name: "strict" },
+    roles: {},
+    usd: 200,
+  }, [
+    { pick: { provider: "openai", name: "strict" }, label: "OpenAI", api: "chat_completions", baseUrl: "https://api.openai.com/v1", key: "k", prices: { input: 1, cachedInput: 0.1, output: 2 } },
+  ]);
+  try {
+    const response = await fetch(`${session.baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${session.token}` },
+      body: JSON.stringify({ messages: [{ role: "user", content: "test" }], openhack_specialist: "exploit" }),
+    });
+    // An unknown reset is handed back to the engine's quota gate as a 429, not retried in a loop.
+    expect(response.status).toBe(429);
+    const body = await response.json() as { error?: { code?: string; reset_at?: number } };
+    expect(body.error?.code).toBe("usage_limit_reached");
+    expect(body.error?.reset_at).toBeUndefined();
+    expect(hits).toBe(1);
+  } finally {
+    session.close();
+    await router.stop();
+  }
+});
+
+test("a billable 200 refusal still records the tokens it consumed", async () => {
+  const fakeFetch = (async () => Response.json({
+    error: { message: "declined", code: "cyber_policy" },
+    usage: { prompt_tokens: 1000, completion_tokens: 100 },
+  }, { status: 200 })) as unknown as typeof fetch;
+  const router = new ModelRouter({ fetch: fakeFetch });
+  const session = router.open({
+    defaultPick: { provider: "openai", name: "strict" },
+    roles: {},
+    usd: 200,
+  }, [
+    { pick: { provider: "openai", name: "strict" }, label: "OpenAI", api: "chat_completions", baseUrl: "https://api.openai.com/v1", key: "k", prices: { input: 1, cachedInput: 0.1, output: 2 } },
+  ]);
+  try {
+    const response = await fetch(`${session.baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${session.token}` },
+      body: JSON.stringify({ messages: [{ role: "user", content: "test" }], openhack_specialist: "exploit" }),
+    });
+    expect(response.status).toBe(400);
+    const body = await response.json() as { error?: { code?: string } };
+    expect(body.error?.code).toBe("cyber_policy");
+    // No fallback is configured, so the refusal is terminal — but the consumed tokens are still billed.
+    expect(session.ledger().spendByProvider.openai).toBeGreaterThan(0);
+  } finally {
+    session.close();
+    await router.stop();
+  }
+});
