@@ -69,18 +69,80 @@ export function findingsMarkdown(
   return md;
 }
 
-/** A pentest finding as a task: reproduce against the running app, fix the cause, re-run the proof. */
+/** Normalize pentest steps (string[] from live events or string from report.json) into a numbered Markdown list. */
+export function formatPentestSteps(value: unknown): string {
+  const rawItems = Array.isArray(value)
+    ? value.flatMap(step => String(step ?? "").split(/\r?\n+|[,;]\s+(?=\d+[.)]\s)|(?<=\.)\s+(?=\d+[.)]\s)/))
+    : typeof value === "string"
+      ? value.split(/\r?\n+|[,;]\s+(?=\d+[.)]\s)|(?<=\.)\s+(?=\d+[.)]\s)/)
+      : [];
+  const clean = rawItems.map(s => s.replace(/^\s*\d+[.)]\s*/, "").trim()).filter(Boolean);
+  return clean.map((step, index) => `${index + 1}. ${step}`).join("\n");
+}
+
+function slugForFinding(finding: Pick<PentestFindingRecord, "id" | "title">): string {
+  const slug = `${finding.id}-${finding.title}`
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64);
+  return slug || "finding";
+}
+
+export function pentestReportFilename(finding: Pick<PentestFindingRecord, "id" | "title">): string {
+  return `${slugForFinding(finding)}-report.md`;
+}
+
+export function pentestPocFilename(finding: Pick<PentestFindingRecord, "id" | "title" | "poc">): string {
+  const script = finding.poc?.script ?? "";
+  const firstLine = script.split(/\r?\n/, 1)[0] ?? "";
+  const ext = /python/i.test(firstLine) ? "py" : "sh";
+  return `${slugForFinding(finding)}-poc.${ext}`;
+}
+
+export function pentestEvidenceFilename(finding: Pick<PentestFindingRecord, "id" | "title">): string {
+  return `${slugForFinding(finding)}-evidence.txt`;
+}
+
+/** Raw HTTP request/response + replay/PoC output attachment ready to upload alongside a report. */
+export function pentestEvidenceAttachment(finding: PentestFindingRecord): string {
+  const sections: string[] = [
+    `Title: ${finding.title}`,
+    `Endpoint: ${finding.endpoint}`,
+    `Weakness: ${finding.cwe}${finding.vulnerability_class ? ` (${finding.vulnerability_class})` : ""}`,
+    `Severity: ${finding.severity.toUpperCase()}${finding.cvss4 ? ` — CVSS 4.0: ${finding.cvss4.score.toFixed(1)} ${finding.cvss4.rating} (${finding.cvss4.vector})` : ""}`,
+  ];
+  if (finding.request_evidence) sections.push(`\n=== REQUEST ===\n${finding.request_evidence.trim()}`);
+  if (finding.response_evidence) sections.push(`\n=== RESPONSE ===\n${finding.response_evidence.trim()}`);
+  if (finding.validator_evidence) sections.push(`\n=== INDEPENDENT REPLAY EVIDENCE ===\n${finding.validator_evidence.trim()}`);
+  if (finding.poc?.output) sections.push(`\n=== POC OUTPUT ===\n${finding.poc.output.trim()}`);
+  if (finding.poc?.control_output) sections.push(`\n=== CONTROL RUN OUTPUT ===\n${finding.poc.control_output.trim()}`);
+  return sections.join("\n") + "\n";
+}
+
+/** A pentest finding formatted for human triage or coding-agent remediation. */
 export function pentestFindingMarkdown(finding: PentestFindingRecord, heading = "##") {
   let md = `${heading} ${finding.title}\n\n`;
-  md += `**Severity:** ${finding.severity.toUpperCase()}\n`;
-  md += `**Category:** ${finding.cwe}${finding.vulnerability_class ? ` (${finding.vulnerability_class})` : ""}\n`;
-  md += `**Endpoint:** \`${finding.endpoint}\`\n`;
+  md += `**Severity:** ${finding.severity.toUpperCase()}`;
+  if (finding.cvss4) {
+    md += ` (CVSS 4.0: ${finding.cvss4.score.toFixed(1)} ${finding.cvss4.rating} — \`${finding.cvss4.vector}\`)`;
+  }
+  md += `\n**Weakness:** ${finding.cwe}${finding.vulnerability_class ? ` (${finding.vulnerability_class})` : ""}\n`;
+  md += `**Asset / Endpoint:** \`${finding.endpoint}\`\n`;
   md += `**Target:** ${finding.targetUrl}\n`;
+  if (finding.description) md += `\n### Description\n\n${finding.description}\n`;
   if (finding.impact) md += `\n### Impact\n\n${finding.impact}\n`;
-  if (finding.steps) md += `\n### Steps to Reproduce\n\n${finding.steps}\n`;
+  const steps = formatPentestSteps(finding.steps);
+  if (steps) md += `\n### Steps to Reproduce\n\n${steps}\n`;
   if (finding.request_evidence) md += `\n### Request\n\n${fenced(finding.request_evidence, "http")}`;
   if (finding.response_evidence) md += `\n### Response\n\n${fenced(finding.response_evidence, "http")}`;
-  if (finding.poc?.script) md += `\n### Proof of Concept\n\n${fenced(finding.poc.script)}`;
+  if (finding.poc?.script) {
+    const firstLine = finding.poc.script.split(/\r?\n/, 1)[0] ?? "";
+    const lang = firstLine.startsWith("#!") ? (/python/i.test(firstLine) ? "python" : "bash") : "";
+    md += `\n### Proof of Concept\n\n${fenced(finding.poc.script, lang)}`;
+    if (finding.poc.output) md += `\n**PoC output**\n\n${fenced(finding.poc.output)}`;
+    if (finding.poc.control_output) md += `\n**Control run output**\n\n${fenced(finding.poc.control_output)}`;
+  }
   if (finding.remediation) md += `\n### Recommended Fix\n\n${finding.remediation}\n`;
   return md.trim();
 }
