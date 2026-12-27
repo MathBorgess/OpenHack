@@ -3,8 +3,8 @@ import { Fragment, useRef } from "react";
 import type { Report } from "../../../src/shared/contracts";
 import { providerLabel, type ProviderRef } from "../../../src/shared/providers";
 import { navigate, routeHash } from "../App";
-import { openNewScan } from "../pages/NewScanPage";
-import { projectOptions } from "../project-options";
+import { openNewScan, openScanAgain } from "../pages/NewScanPage";
+import { projectOptions, projectHash } from "../project-options";
 import { scanPage } from "../scan-pagination";
 import { setUrlParams, useUrlState } from "../url-state";
 import { Button } from "./controls/Button";
@@ -35,7 +35,7 @@ function scanReason(scan: Report): string | undefined {
 }
 
 /** The filters, table and pages of every scan in the workspace. */
-export function ScansList({ scans, numbers, endpoints = [] }: { scans: Report[]; numbers: Map<string, number>; endpoints?: EndpointList }) {
+export function ScansList({ scans, numbers, endpoints = [], slug }: { scans: Report[]; numbers: Map<string, number>; endpoints?: EndpointList; slug?: string }) {
   // Filters live in the URL, so a refresh or a shared link shows the same list.
   const [query] = useUrlState("q", "");
   const [status] = useUrlState("status", "all");
@@ -43,12 +43,13 @@ export function ScansList({ scans, numbers, endpoints = [] }: { scans: Report[];
   const [pageParam, setPage] = useUrlState("page", "1");
   const tableRef = useRef<HTMLDivElement>(null);
   const projects = projectOptions(scans);
-  const rerun = (scan: Report) => openNewScan({ path: scan.root, provider: scan.provider, model: scan.model, again: true });
+  const rerun = (scan: Report) => openScanAgain(scan, slug);
+  const scanHref = (scan: Report) => slug ? projectHash(slug, "scans", scan.id) : routeHash("scans", scan.id);
   const filtered = scans.filter(
     (scan) =>
       (status === "all" || scan.state === status) &&
-      (project === "all" || scan.root === project) &&
-      `${scan.project} ${scan.root} ${scan.id}`
+      (slug || project === "all" || scan.root === project) &&
+      (slug ? `#${numbers.get(scan.id)} ${scan.model} ${scan.id}` : `${scan.project} ${scan.root} ${scan.id}`)
         .toLowerCase()
         .includes(query.toLowerCase()),
   );
@@ -78,8 +79,9 @@ export function ScansList({ scans, numbers, endpoints = [] }: { scans: Report[];
         <SearchField
           value={query}
           onChange={(value) => changeFilter("q", value)}
-          placeholder="Filter by project or directory…"
+          placeholder={slug ? "Filter by model or scan number…" : "Filter by project or directory…"}
         />
+        {!slug && (
         <Select
           className="bar-filter"
           aria-label="Filter by project"
@@ -88,6 +90,7 @@ export function ScansList({ scans, numbers, endpoints = [] }: { scans: Report[];
           onValueChange={(value) => changeFilter("project", value)}
           options={[{ value: "all", label: "All projects", icon: <ProjectIcon /> }, ...projects.map((option) => ({ ...option, icon: <ProjectIcon root={option.value} /> }))]}
         />
+        )}
         <Select
           className="bar-filter"
           prefix="Status"
@@ -109,7 +112,7 @@ export function ScansList({ scans, numbers, endpoints = [] }: { scans: Report[];
         <table className="scans-table">
           <thead>
             <tr>
-              <th>Project</th>
+              <th>{slug ? "Scan" : "Project"}</th>
               <th>Model</th>
               <th>Status</th>
               <th>Findings</th>
@@ -120,7 +123,7 @@ export function ScansList({ scans, numbers, endpoints = [] }: { scans: Report[];
             {paddingTop > 0 && <tr className="scan-spacer" aria-hidden="true"><td colSpan={5} style={{height: paddingTop}} /></tr>}
             {virtualRows.map((virtual) => {
               const scan = pageScans[virtual.index]!;
-              const href = routeHash("scans", scan.id);
+              const href = scanHref(scan);
               const primaryProvider = (scan.provider ?? "openai") as ProviderRef;
               const primaryModel = scan.model;
               const roleModels = Object.values(scan.roleModels ?? {}).filter((choice) => choice != null);
@@ -134,14 +137,14 @@ export function ScansList({ scans, numbers, endpoints = [] }: { scans: Report[];
                   className={`row-link${reason ? " scan-row-with-reason" : ""}`}
                   onClick={(event) => {
                     if (!(event.target as HTMLElement).closest("a"))
-                      navigate("scans", scan.id);
+                      { if (slug) window.location.hash = href.slice(1); else navigate("scans", scan.id); }
                   }}
                 >
                   <td>
                     <a href={href} className="project-name">
-                      <span className="truncate">{scan.project}</span>
-                      <small className="truncate" title={scan.root}>
-                        {scan.root}
+                      <span className="truncate">{slug ? `Scan #${numbers.get(scan.id)}` : scan.project}</span>
+                      <small className="truncate" title={slug ? undefined : scan.root}>
+                        {slug ? dateTime(scan.startedAt) : scan.root}
                       </small>
                     </a>
                   </td>
