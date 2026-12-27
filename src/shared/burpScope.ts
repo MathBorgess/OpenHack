@@ -50,13 +50,34 @@ function hostFromRegex(raw: string): string | null {
   return wildcard ? `*.${s}` : s;
 }
 
-/** A Burp port regex like `^443$`. Standard ports (80/443) add no suffix; a single other port becomes `:port`; anything else is ignored. */
-function portSuffix(port: unknown): string {
-  if (typeof port !== "string") return "";
-  const m = /^\^?(\d{1,5})\$?$/.exec(port.trim());
-  if (!m) return "";
-  const p = m[1]!;
-  return p === "80" || p === "443" ? "" : `:${p}`;
+/** Unrestricted Burp file/path regexes that match the whole host. Anything else is a path restriction. */
+function fileIsUnrestricted(file: unknown): boolean {
+  if (file === undefined || file === null) return true;
+  if (typeof file !== "string") return false;
+  const f = file.trim();
+  return f === "" || f === "^/.*" || f === "^/.*$" || f === "/.*" || f === ".*" || f === "^.*$";
+}
+
+/**
+ * Turn a Burp port regex (e.g. `^443$`, `^80$`, `^8443$`) into an explicit `:port` suffix.
+ *
+ * OpenHack's egress proxy treats a portless entry as "any port", so explicit ports (including 80 and 443)
+ * MUST be preserved rather than dropped, and non-single-port regexes (e.g. `^(80|443)$` or `^80\d\d$`)
+ * are refused with a warning instead of silently widening scope to all ports.
+ */
+function portSuffix(port: unknown): { suffix?: string; warn?: string } {
+  if (port === undefined || port === null) return { suffix: "" };
+  if (typeof port !== "string") return { warn: `couldn't map port pattern ${JSON.stringify(port)}` };
+  const trimmed = port.trim();
+  if (!trimmed || trimmed === ".*" || trimmed === "^.*$") return { suffix: "" };
+  // Require either both anchors (`^443$`) or bare digits (`443`), so a prefix like `^80` isn't misread.
+  const m = /^(?:\^(\d{1,5})\$|(\d{1,5}))$/.exec(trimmed);
+  if (!m) return { warn: `couldn't map port pattern ${JSON.stringify(port)}` };
+  const num = Number(m[1] ?? m[2]);
+  if (!Number.isInteger(num) || num < 1 || num > 65535) {
+    return { warn: `port ${JSON.stringify(port)} is out of range` };
+  }
+  return { suffix: `:${num}` };
 }
 
 function entryToScope(entry: BurpEntry): { value?: string; warn?: string } {
@@ -64,7 +85,22 @@ function entryToScope(entry: BurpEntry): { value?: string; warn?: string } {
   if (typeof entry.host !== "string") return { warn: "an entry had no host pattern" };
   const host = hostFromRegex(entry.host);
   if (!host) return { warn: `couldn't map host pattern ${JSON.stringify(entry.host)}` };
-  const value = `${host}${portSuffix(entry.port)}`;
+  if (!fileIsUnrestricted(entry.file)) {
+    return {
+      warn: `skipped path-restricted entry ${JSON.stringify(entry.host)} (file ${JSON.stringify(entry.file)}); OpenHack allowlists whole hosts/ports only`,
+    };
+  }
+  const { suffix, warn: portWarn } = portSuffix(entry.port);
+  if (portWarn) return { warn: `${portWarn} for ${JSON.stringify(entry.host)}` };
+  if (!suffix && typeof entry.protocol === "string") {
+    const proto = entry.protocol.trim().toLowerCase();
+    if (proto === "http" || proto === "https") {
+      return {
+        warn: `skipped protocol-restricted entry ${JSON.stringify(entry.host)} (protocol ${JSON.stringify(entry.protocol)} without a single port); OpenHack allowlists hosts/ports only`,
+      };
+    }
+  }
+  const value = `${host}${suffix ?? ""}`;
   if (!SCOPE_ENTRY.test(value)) return { warn: `mapped host ${JSON.stringify(value)} is not a valid scope entry` };
   return { value };
 }
