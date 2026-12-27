@@ -74,6 +74,9 @@ const startRunSchema = z.object({
 const resumeRunSchema = z.object({
   model: z.object({ provider: z.string().trim().min(1).max(200), name: z.string().trim().min(1).max(200) }).strict().optional(),
   maxTurns: z.number().int().min(0).max(200).optional(),
+  // Operator-consented recon re-run on Resume (behind PentestConsentDialog). Absent keeps the continued
+  // run byte-identical (recon skipped, mapped routes reused).
+  resumeRecon: z.array(z.enum(["all", "katana", "nuclei", "scopesentry"])).max(4).optional(),
 }).strict();
 /** Switching provider/model during a live run (requires confirmed consent). */
 const switchModelSchema = z.object({
@@ -92,7 +95,7 @@ const HITL_CONSENT_EXEMPT = new Set(["reject_allowlist", "gate_deny"]);
 const hitlCommandSchema = z.object({
   action: z.enum([
     "steer", "kill", "resume", "message", "approve_allowlist", "reject_allowlist",
-    "gate_explore", "gate_deny", "gate_chaining", "gate_suggest", "gate_proceed",
+    "gate_explore", "gate_deny", "gate_chaining", "gate_suggest", "gate_proceed", "gate_rerun_recon",
   ]),
   intent: z.string().trim().min(1).max(200).optional(),
   focus: z.string().trim().max(500).optional(),
@@ -107,6 +110,8 @@ const hitlCommandSchema = z.object({
   pathId: z.string().trim().min(1).max(200).optional(),
   target: z.string().trim().max(300).optional(),
   priority: z.number().int().min(0).max(10).optional(),
+  // Recon re-run (gate_rerun_recon): which phase the operator chose to run again.
+  phase: z.enum(["all", "katana", "nuclei", "scopesentry"]).optional(),
   confirmed: z.boolean(),
 }).strict().superRefine((data, ctx) => {
   if (!HITL_CONSENT_EXEMPT.has(data.action) && data.confirmed !== true) {
@@ -127,6 +132,9 @@ const hitlCommandSchema = z.object({
   }
   if (data.action === "gate_suggest" && !data.text) {
     ctx.addIssue({ code: "custom", path: ["text"], message: "text is required for gate_suggest." });
+  }
+  if (data.action === "gate_rerun_recon" && !data.phase) {
+    ctx.addIssue({ code: "custom", path: ["phase"], message: "phase is required for gate_rerun_recon." });
   }
 });
 
