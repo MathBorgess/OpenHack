@@ -399,6 +399,21 @@ export const IconNavProjects = (p: IconProps) => (
   </NucleoSvg>
 );
 
+export const TriangleWarning = (p: IconProps) => (
+  <NucleoSvg {...p}>
+    <path d="M7.63796 3.48996L2.21295 12.89C1.60795 13.9399 2.36395 15.25 3.57495 15.25H14.425C15.636 15.25 16.392 13.9399 15.787 12.89L10.362 3.48996C9.75696 2.44996 8.24296 2.44996 7.63796 3.48996Z" />
+    <path d="M9 6.75V9.75" />
+    <path d="M9 13.5C8.448 13.5 8 13.05 8 12.5C8 11.95 8.448 11.5 9 11.5C9.552 11.5 10 11.9501 10 12.5C10 13.0499 9.552 13.5 9 13.5Z" fill="currentColor" stroke="none" />
+  </NucleoSvg>
+);
+
+/** One project without a known repository host. */
+export const IconProject = (p: IconProps) => (
+  <NucleoSvg {...p}>
+    <path d="M13.75,5.25c1.105,0,2,.895,2,2v5.5c0,1.105-.895,2-2,2H4.25c-1.105,0-2-.895-2-2V4.75c0-1.105,.895-2,2-2h1.825c.587,0,1.144,.258,1.524,.705l1.524,1.795h4.626Z" />
+  </NucleoSvg>
+);
+
 /** OpenHack app: components/ui/nucleo-icons.tsx#IconChevronDown */
 export const ChevronDown = (p: IconProps) => (
   <NucleoSvg {...p}>
