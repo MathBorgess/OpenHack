@@ -32,8 +32,10 @@ export type DashboardAccount = Pick<OpenHackAccount, "view" | "startSignIn" | "s
 export type DashboardPentests = Pick<LocalPentests,
   "list" | "get" | "create" | "update" | "remove" | "runs" | "getRun" | "startRun" | "cancelRun" |
   "findings" | "updateFinding" | "setup" | "startDocker" | "prepare" | "runActivity" | "reportMarkdown" | "runFindings" | "resumeRun" | "switchRunModel" |
-  "answerSoundwave" | "hitlCommand" | "revertModelFallback"
+  "answerSoundwave" | "hitlCommand" | "revertModelFallback" | "reachable"
 >;
+
+const reachableSchema = z.object({ address: z.string().trim().min(1).max(2048) }).strict();
 
 /** Pentest forms show the first validation message, which names the field to fix. */
 function pentestInput<T>(schema: z.ZodType<T>, value: unknown): T {
@@ -343,6 +345,12 @@ export function startDashboard(options: DashboardOptions): Bun.Server<void> {
           if (path === "/api/pentests/setup") {
             if (method === "GET") return json({ setup: await pentests.setup() });
             throw new HttpError(405, "Method not allowed.");
+          }
+          if (path === "/api/pentests/reachable") {
+            // A POST, so another site cannot use it to probe the network.
+            if (method !== "POST") throw new HttpError(405, "Method not allowed.");
+            const { address } = pentestInput(reachableSchema, await body(request));
+            return json({ reachable: await pentests.reachable(address) });
           }
           if (path === "/api/pentests/docker/start" || path === "/api/pentests/sandbox/prepare") {
             if (method !== "POST") throw new HttpError(405, "Method not allowed.");
