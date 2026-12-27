@@ -92,6 +92,13 @@ export const Play = (p: IconProps) => (
   </NucleoSvg>
 );
 
+/** OpenHack app: components/ui/nucleo-icons.tsx#IconPlayFill */
+export const PlayFill = (p: IconProps) => (
+  <NucleoSvg {...p} fill="currentColor" stroke="none">
+    <path d="M15.1,7.478L5.608,2.222c-.553-.306-1.206-.297-1.749,.023-.538,.317-.859,.877-.859,1.499V14.256c0,.622,.321,1.182,.859,1.499,.279,.164,.586,.247,.895,.247,.293,0,.586-.075,.854-.223l9.491-5.256c.556-.307,.901-.891,.901-1.522s-.345-1.215-.9-1.522Z" />
+  </NucleoSvg>
+);
+
 /** OpenHack app: components/ui/nucleo-icons.tsx#IconMediaStopFill */
 export const Square = (p: IconProps) => (
   <NucleoSvg {...p} stroke="none" fill="currentColor">
