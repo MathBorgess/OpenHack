@@ -96,6 +96,7 @@ const hitlCommandSchema = z.object({
   action: z.enum([
     "steer", "kill", "resume", "message", "approve_allowlist", "reject_allowlist",
     "gate_explore", "gate_deny", "gate_chaining", "gate_suggest", "gate_proceed", "gate_rerun_recon",
+    "provide_otp",
   ]),
   intent: z.string().trim().min(1).max(200).optional(),
   focus: z.string().trim().max(500).optional(),
@@ -112,6 +113,10 @@ const hitlCommandSchema = z.object({
   priority: z.number().int().min(0).max(10).optional(),
   // Recon re-run (gate_rerun_recon): which phase the operator chose to run again.
   phase: z.enum(["all", "katana", "nuclei", "scopesentry"]).optional(),
+  // provide_otp: the login whose one-time code is being supplied, and the code itself. The code is a
+  // secret — the server keeps it out of the run's event stream and the engine never logs it.
+  login: z.string().trim().min(1).max(120).optional(),
+  code: z.string().trim().min(1).max(32).regex(/^[^\r\n\0]+$/).optional(),
   confirmed: z.boolean(),
 }).strict().superRefine((data, ctx) => {
   if (!HITL_CONSENT_EXEMPT.has(data.action) && data.confirmed !== true) {
@@ -135,6 +140,10 @@ const hitlCommandSchema = z.object({
   }
   if (data.action === "gate_rerun_recon" && !data.phase) {
     ctx.addIssue({ code: "custom", path: ["phase"], message: "phase is required for gate_rerun_recon." });
+  }
+  if (data.action === "provide_otp") {
+    if (!data.login) ctx.addIssue({ code: "custom", path: ["login"], message: "login is required for provide_otp." });
+    if (!data.code) ctx.addIssue({ code: "custom", path: ["code"], message: "code is required for provide_otp." });
   }
 });
 
