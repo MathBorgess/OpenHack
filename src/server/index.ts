@@ -421,7 +421,14 @@ export function startDashboard(options: DashboardOptions): Bun.Server<void> {
           if (hitlMatch) {
             if (method !== "POST") throw new HttpError(405, "Method not allowed.");
             const parsed = hitlCommandSchema.safeParse(await body(request));
-            if (!parsed.success) throw new HttpError(400, "A HITL command expects an action and confirmed consent.");
+            if (!parsed.success) {
+              const issue = parsed.error.issues[0];
+              const detail = issue ? `${issue.path.length ? `${issue.path.join(".")}: ` : ""}${issue.message}` : "";
+              throw new HttpError(
+                400,
+                detail ? `Invalid HITL command (${detail}).` : "A HITL command expects an action and confirmed consent.",
+              );
+            }
             return json(await pentests.hitlCommand(hitlMatch[1]!, hitlMatch[2]!, parsed.data));
           }
           const runMatch = path.match(/^\/api\/pentests\/([a-f0-9-]{36})\/runs(?:\/([a-f0-9-]{36})(?:\/(cancel|resume|switch-model|revert-fallback))?)?$/);
