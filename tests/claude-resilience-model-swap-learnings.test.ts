@@ -612,15 +612,35 @@ describe("Activity 7 & 8: cross-run learnings extraction, secret scrubbing, and 
     }
   });
 
-  test("UI wires live Switch model, Resume model swap, and Carry learnings strictly inside PentestConsentDialog", async () => {
+  test("UI wires live Switch model, Resume model swap, Carry learnings, and SessionExpiredModal strictly inside PentestConsentDialog", async () => {
     const runPage = await Bun.file("web/src/pages/pentests/PentestRunPage.tsx").text();
     const detailPage = await Bun.file("web/src/pages/pentests/PentestDetail.tsx").text();
+    const sessionModal = await Bun.file("web/src/pages/pentests/SessionExpiredModal.tsx").text();
     expect(runPage).toContain("Switch model");
     expect(runPage).toContain("/switch-model");
     expect(runPage).toContain("confirmed: true");
     expect(runPage).toContain("Carry learnings from previous runs");
     expect(runPage).toContain("<ModelSwap");
+    expect(runPage).toContain("<SessionExpiredModal");
     expect(detailPage).toContain("<ModelSwap");
     expect(detailPage).toContain("Carry learnings from previous runs");
+    // Session renewal modal must always route provide_session through PentestConsentDialog.
+    expect(sessionModal).toContain("<PentestConsentDialog");
+    expect(sessionModal).toContain('action: "provide_session"');
+    expect(sessionModal).toContain("confirmed: true");
+
+    const { sessionExpiredAlert } = await import("../web/src/pages/pentests/cognition");
+    const expired = sessionExpiredAlert([
+      { at: "2026-12-27T14:00:00Z", event: "session_established", login: "customer" },
+      { at: "2026-12-27T14:25:00Z", event: "session_expired", login: "customer", host: "api.gotinder.com", status: 401, reason: "Invalid Session" },
+    ]);
+    expect(expired).toMatchObject({ login: "customer", host: "api.gotinder.com", status: 401 });
+    // Cleared automatically once a newer session_established arrives!
+    const renewed = sessionExpiredAlert([
+      { at: "2026-12-27T14:00:00Z", event: "session_established", login: "customer" },
+      { at: "2026-12-27T14:25:00Z", event: "session_expired", login: "customer", host: "api.gotinder.com", status: 401, reason: "Invalid Session" },
+      { at: "2026-12-27T14:27:00Z", event: "session_established", login: "customer" },
+    ]);
+    expect(renewed).toBeNull();
   });
 });
