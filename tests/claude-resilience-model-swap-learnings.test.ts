@@ -15,7 +15,7 @@ import {
 import { ClaudeCodeClient } from "../src/providers/subscription";
 import type { CliRequest, CliRunner } from "../src/providers/cli-process";
 import { createToolSet } from "../src/harnesses/code-scanning/tools";
-import { extractRunLearnings, mergeEngagementLearnings, scrubLearningsText } from "../src/harnesses/pentest/learnings";
+import { extractPriorBlackboard, extractRunLearnings, mergeEngagementLearnings, scrubLearningsText } from "../src/harnesses/pentest/learnings";
 import { LocalPentests, type PentestModel } from "../src/harnesses/pentest/pentests";
 import type { HarnessEngagement, HarnessLauncher, LaunchOptions } from "../src/harnesses/pentest/runner";
 
@@ -455,17 +455,105 @@ describe("Activity 7 & 8: cross-run learnings extraction, secret scrubbing, and 
       const savedLearnings = await Bun.file(join(home, "pentests", created.id, "runs", run1.id, "learnings.json")).json() as { verifiedFacts: string[] };
       expect(savedLearnings.verifiedFacts).toContain("API enforces GitHub OAuth on /v1/orgs");
 
-      // Run 2 (default carryLearnings=true) receives consolidated prior_learnings
+      // Run 2 (default carryLearnings=true) receives consolidated prior_learnings AND full redacted blackboard + routes
       await pentests.startRun(created.id);
       await new Promise(r => setTimeout(r, 40));
       expect(seenEngagements[1]?.prior_learnings).toBeDefined();
-      expect((seenEngagements[1]?.prior_learnings as { prior_runs: number; verified_facts: string[] }).prior_runs).toBe(1);
-      expect((seenEngagements[1]?.prior_learnings as { verified_facts: string[] }).verified_facts).toContain("API enforces GitHub OAuth on /v1/orgs");
+      const carried = seenEngagements[1]?.prior_learnings as {
+        prior_runs: number;
+        verified_facts: string[];
+        blackboard_journal?: string;
+        blackboard_nodes?: number;
+        routes_markdown?: string;
+      };
+      expect(carried.prior_runs).toBe(1);
+      expect(carried.verified_facts).toContain("API enforces GitHub OAuth on /v1/orgs");
+      expect(carried.blackboard_nodes).toBeGreaterThanOrEqual(1);
+      expect(carried.blackboard_journal).toContain("fact:r1");
+      expect(carried.routes_markdown).toContain("/v1/orgs");
 
       // Run 3 with carryLearnings=false starts clean
       await pentests.startRun(created.id, { carryLearnings: false });
       await new Promise(r => setTimeout(r, 40));
       expect(seenEngagements[2]?.prior_learnings).toBeUndefined();
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  test("extractPriorBlackboard scrubs secrets, drops intents/sessions, resets allowlists to pending, and marks findings prior_confirmed", () => {
+    const graphJournal = [
+      JSON.stringify({ op: "node", id: "fact:w1:leaked", kind: "fact", label: "Header Bearer superSecret999 and OwnerPass123! on /v2/matches", data: { evidence: "X-Auth-Token: tok_123456" } }),
+      JSON.stringify({ op: "node", id: "fact:session:established:customer", kind: "fact", label: "session active", data: {} }),
+      JSON.stringify({ op: "node", id: "intent:old-1", kind: "intent", label: "old intent", data: { status: "clean" } }),
+      JSON.stringify({ op: "node", id: "finding:f1", kind: "finding", label: "Info leak", data: { status: "confirmed" } }),
+      JSON.stringify({ op: "node", id: "capability:allowlist:target_scope:staging.example.com", kind: "capability", label: "allowlist target_scope: staging.example.com", data: { proposal: "allowlist", host: "staging.example.com", allowlist_kind: "target_scope", status: "approved", approved_by: "alice" } }),
+      JSON.stringify({ op: "node", id: "capability:allowlist:target_scope:rejected.example.com", kind: "capability", label: "rejected", data: { proposal: "allowlist", host: "rejected.example.com", allowlist_kind: "target_scope", status: "rejected" } }),
+      JSON.stringify({ op: "edge", source: "finding:f1", target: "fact:w1:leaked", kind: "derived_from", data: {} }),
+    ].join("\n");
+    const out = extractPriorBlackboard({
+      runs: [{ graphJournal, routesMarkdown: "| path | GET |\n|---|---|\n| /v2/matches | 401 |\n" }],
+      ownerSecrets: ["OwnerPass123!"],
+    });
+    expect(out.blackboard_nodes).toBe(3); // fact:w1:leaked, finding:f1, capability:allowlist:staging.example.com
+    expect(out.blackboard_journal).toBeDefined();
+    expect(out.blackboard_journal).not.toContain("superSecret999");
+    expect(out.blackboard_journal).not.toContain("OwnerPass123!");
+    expect(out.blackboard_journal).not.toContain("tok_123456");
+    expect(out.blackboard_journal).not.toContain("fact:session:established");
+    expect(out.blackboard_journal).not.toContain("intent:old-1");
+    expect(out.blackboard_journal).not.toContain("rejected.example.com");
+    expect(out.blackboard_journal).toContain('"status":"prior_confirmed"');
+    expect(out.blackboard_journal).toContain('"status":"pending"');
+    expect(out.blackboard_journal).not.toContain("approved_by");
+    expect(out.blackboard_journal).toContain('"op":"edge"');
+    expect(out.routes_markdown).toContain("/v2/matches");
+  });
+
+  test("hitlCommand (provide_session) works immediately on a fresh live run without ENOENT", async () => {
+    const home = await mkdtemp(join(tmpdir(), "openhack-fresh-hitl-"));
+    try {
+      let releaseRun!: () => void;
+      const delivered: string[] = [];
+      const launcher: HarnessLauncher = opts => ({
+        done: new Promise<number>(resolve => {
+          releaseRun = () => {
+            opts.onEvent({ at: new Date().toISOString(), event: "done", state: "cancelled" });
+            resolve(130);
+          };
+        }),
+        async writeHitl(text) {
+          delivered.push(text);
+        },
+        stop() { releaseRun(); },
+      });
+      const pentests = new LocalPentests({
+        home,
+        skipChecks: true,
+        launcher,
+        model: async () => ({ ok: true, label: "NotHoly", ref: "notholy", model: "notholy-vector", api: "chat_completions", key: "k" }),
+      });
+      const created = await pentests.create({
+        name: "Fresh HITL Test",
+        targetUrl: "https://api.example.com",
+        scope: ["api.example.com"],
+        authorization: { confirmed: true, authorizedBy: "Tester", reference: "REF-3" },
+      });
+      const run = await pentests.startRun(created.id);
+      const res = await pentests.hitlCommand(created.id, run.id, {
+        action: "provide_session",
+        login: "customer",
+        rawRequest: "GET /v2/matches HTTP/2\nHost: api.example.com\nX-Auth-Token: secret-session-val",
+        confirmed: true,
+      });
+      expect(res.ok).toBe(true);
+      expect(delivered).toHaveLength(1);
+      expect(delivered[0]).toContain('"action":"provide_session"');
+      // Never surface raw_request in the run's event stream!
+      const detail = await pentests.getRun(created.id, run.id);
+      expect(JSON.stringify(detail.events)).not.toContain("secret-session-val");
+      releaseRun();
+      await new Promise(r => setTimeout(r, 30));
     } finally {
       await rm(home, { recursive: true, force: true });
     }

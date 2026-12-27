@@ -182,7 +182,7 @@ function errorStatus(error: Error): number {
   if (/action already ran|action was cancelled|action is no longer available|wait for the answer to finish/i.test(error.message)) return 409;
   if (/Docker is not running|Docker is not installed|Install Docker|engine is missing|Stop the running pentest/i.test(error.message)) return 409;
   if (/shutting down/i.test(error.message)) return 503;
-  if (/already running|already complete|another process|scan lock|currently running|not running|not waiting|no resumable checkpoint|storage is busy/i.test(error.message)) return 409;
+  if (/already running|already complete|another process|scan lock|currently running|not running|while this run is active|not waiting|no resumable checkpoint|storage is busy/i.test(error.message)) return 409;
   if (/invalid|must |requires?|cannot |can't |not a directory|no folder at|ENOENT|not resumable|API.key|no source/i.test(error.message)) return 400;
   return 500;
 }
