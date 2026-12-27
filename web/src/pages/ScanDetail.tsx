@@ -5,13 +5,14 @@ import { providerLabel, type ProviderRef } from "../../../src/shared/providers";
 import type { FindingRecord, Report } from "../../../src/shared/contracts";
 import {
   ChevronRight,
-  Play,
+  PlayFill,
   RefreshCw,
   ShieldCheck,
   Square,
   CircleAlert,
 } from "../components/nucleo-icons";
 import { ProviderIcon } from "../components/provider-icons";
+import { ScanActivity, ScanProgress } from "../components/ScanProgress";
 import { CopyForAgent } from "../components/CopyForAgent";
 import { openNewScan } from "./NewScanPage";
 import { findingsMarkdown } from "../agent-markdown";
@@ -20,237 +21,6 @@ import { routeHash } from "../App";
 import { currentQuery, useUrlState } from "../url-state";
 import { request, ApiError } from "../api";
 import { dateTime, duration, ErrorBanner, relative, Status } from "../components/ui";
-
-type Task = NonNullable<Report["execution"]>["tasks"][number];
-type Tone = "running" | "success" | "danger" | "warning" | "muted";
-
-const STAGES: { key: string; label: string; roles: Task["role"][] }[] = [
-  { key: "recon", label: "Recon", roles: ["planner"] },
-  { key: "review", label: "Source review", roles: ["research"] },
-  { key: "validation", label: "Validation", roles: ["advocate", "validator"] },
-  { key: "judging", label: "Judging", roles: ["judge"] },
-  { key: "proof", label: "Proof of concept", roles: ["proof"] },
-];
-
-const SCAN_STATUS: Record<Report["state"], { label: string; tone: Tone }> = {
-  running: { label: "Scanning", tone: "running" },
-  complete: { label: "Completed", tone: "success" },
-  partial: { label: "Partial", tone: "warning" },
-  failed: { label: "Failed", tone: "danger" },
-  cancelled: { label: "Cancelled", tone: "muted" },
-};
-
-const TASK_STATUS: Record<Task["state"], { label: string; tone: Tone }> = {
-  queued: { label: "Queued", tone: "muted" },
-  blocked: { label: "Blocked", tone: "muted" },
-  running: { label: "Running", tone: "running" },
-  complete: { label: "Done", tone: "success" },
-  limited: { label: "Limited", tone: "warning" },
-  failed: { label: "Failed", tone: "danger" },
-};
-
-const DONE: Task["state"][] = ["complete", "limited", "failed"];
-
-function seconds(value: number) {
-  if (!value) return "";
-  return value < 60 ? `${value}s` : `${Math.floor(value / 60)}m ${value % 60}s`;
-}
-
-function compact(value: number) {
-  return value >= 1_000_000
-    ? `${(value / 1_000_000).toFixed(1)}M`
-    : value >= 10_000
-      ? `${Math.round(value / 1000)}k`
-      : value.toLocaleString();
-}
-
-function StatusDot({ tone, label }: { tone: Tone; label: string }) {
-  return (
-    <span className={`dot-status tone-${tone}`}>
-      <i aria-hidden="true" />
-      {label}
-    </span>
-  );
-}
-
-function stageStatus(tasks: Task[]): { label: string; tone: Tone } {
-  if (tasks.some((task) => task.state === "running"))
-    return { label: "Running", tone: "running" };
-  if (tasks.some((task) => task.state === "failed")) {
-    if (tasks.some((task) => task.state === "queued"))
-      return { label: "In progress", tone: "running" };
-    return tasks.some((task) => task.state === "complete" || task.state === "limited")
-      ? { label: "Partial", tone: "warning" }
-      : { label: "Failed", tone: "danger" };
-  }
-  if (tasks.every((task) => DONE.includes(task.state)))
-    return tasks.some((task) => task.state === "limited")
-      ? { label: "Limited", tone: "warning" }
-      : { label: "Done", tone: "success" };
-  if (tasks.some((task) => DONE.includes(task.state)))
-    return { label: "In progress", tone: "running" };
-  return { label: "Queued", tone: "muted" };
-}
-
-function Disclosure({
-  open,
-  onToggle,
-  children,
-  className = "",
-}: {
-  open: boolean;
-  onToggle: () => void;
-  children: ReactNode;
-  className?: string;
-}) {
-  return (
-    <button
-      type="button"
-      className={`disclosure ${className}`}
-      aria-expanded={open}
-      onClick={onToggle}
-    >
-      <ChevronRight size={12} className="disclosure-chevron" />
-      {children}
-    </button>
-  );
-}
-
-function Progress({ scan }: { scan: Report }) {
-  const tasks = scan.execution?.tasks ?? [];
-  const [toggled, setToggled] = useState<Record<string, boolean>>({});
-  const stages = STAGES.map((stage) => ({
-    ...stage,
-    tasks: tasks.filter((task) => stage.roles.includes(task.role)),
-  })).filter((stage) => stage.tasks.length);
-  const done = tasks.filter((task) => DONE.includes(task.state)).length;
-  const percent = tasks.length ? (done / tasks.length) * 100 : 0;
-  const tone = SCAN_STATUS[scan.state].tone;
-
-  return (
-    <section className="card" aria-label="Scan progress">
-      <header className="card-header">
-        <h3>Progress</h3>
-        <span className="muted truncate">{scan.phase}</span>
-        <span className="spacer" />
-        {tasks.length > 0 && (
-          <span className="muted nowrap">
-            {done} of {tasks.length} tasks
-          </span>
-        )}
-      </header>
-      <div
-        className="progress-track"
-        role="progressbar"
-        aria-label="Tasks complete"
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={Math.round(percent)}
-      >
-        <div
-          className={`progress-fill tone-${tone}`}
-          style={{ width: `${percent}%` }}
-        />
-      </div>
-      {scan.inventory.limited && (
-        <p className="card-note">
-          Source inventory was limited; coverage is partial.
-        </p>
-      )}
-      {stages.length > 0 && (
-        <ul className="stage-list">
-          {stages.map((stage) => {
-            const status = stageStatus(stage.tasks);
-            const stageDone = stage.tasks.filter((task) =>
-              DONE.includes(task.state),
-            ).length;
-            const open =
-              toggled[stage.key] ??
-              (status.tone === "running" || status.tone === "danger");
-            return (
-              <li key={stage.key} className="stage">
-                <Disclosure
-                  open={open}
-                  onToggle={() =>
-                    setToggled({ ...toggled, [stage.key]: !open })
-                  }
-                  className="stage-row"
-                >
-                  <span className="stage-name">{stage.label}</span>
-                  <span className="muted nowrap">
-                    {stageDone}/{stage.tasks.length}
-                  </span>
-                  <span className="spacer" />
-                  {status.tone !== "success" && (
-                    <span className="stage-bar" aria-hidden="true">
-                      <span
-                        className={`tone-${status.tone}`}
-                        style={{
-                          width: `${(stageDone / stage.tasks.length) * 100}%`,
-                        }}
-                      />
-                    </span>
-                  )}
-                  <span className="stage-status">
-                    <StatusDot {...status} />
-                  </span>
-                </Disclosure>
-                {open && (
-                  <ul className="task-list">
-                    {stage.tasks.map((task) => (
-                      <li className="task-row" key={task.id}>
-                        <span className="truncate">{task.title}</span>
-                        <span className="muted nowrap">
-                          {seconds(task.elapsed)}
-                        </span>
-                        <span className="stage-status">
-                          <StatusDot {...TASK_STATUS[task.state]} />
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      )}
-    </section>
-  );
-}
-
-function Activity({ scan }: { scan: Report }) {
-  const [open, setOpen] = useState(false);
-  const events = scan.events.slice(-60).reverse();
-  if (!events.length) return null;
-  return (
-    <section className="card" aria-label="Activity">
-      <Disclosure
-        open={open}
-        onToggle={() => setOpen(!open)}
-        className="card-header"
-      >
-        <h3>Activity</h3>
-        <span className="muted nowrap">{scan.events.length} events</span>
-        {!open && (
-          <span className="muted truncate activity-latest">
-            · {events[0]?.message}
-          </span>
-        )}
-      </Disclosure>
-      {open && (
-        <ul className="activity-list">
-          {events.map((event, index) => (
-            <li className="activity-row" key={`${event.at}-${index}`}>
-              <time>{new Date(event.at).toLocaleTimeString()}</time>
-              <span>{event.message}</span>
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
-  );
-}
 
 function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -371,8 +141,8 @@ function Overview({ scan }: { scan: Report }) {
           <code>{scan.root}</code>
         </div>
       </section>
-      <Progress scan={scan} />
-      <Activity scan={scan} />
+      <ScanProgress scan={scan} />
+      <ScanActivity scan={scan} />
     </div>
   );
 }
@@ -457,7 +227,7 @@ export function ScanDetail({
                 disabled={busy}
                 onClick={() => onAction("resume")}
               >
-                <Play size={11} />
+                <PlayFill size={11} />
                 Resume scan
               </Button>
             )
@@ -516,11 +286,16 @@ export function ScanDetail({
         <div className="scan-running-notice" role="status">
           <CircleAlert size={14} aria-hidden="true" />
           <span>
-            Paused at this scan's ${scan.paused.limitUsd} spend limit. Resume continues from where it stopped, with a fresh ${scan.paused.limitUsd}; nothing is
-            lost or repeated.
+            {scan.paused.reason === "spend" ? (
+              <>Paused at this scan's ${scan.paused.limitUsd} spend limit. Resume continues from where it stopped, with a fresh ${scan.paused.limitUsd}; nothing is
+              lost or repeated.</>
+            ) : (
+              <>Paused because the provider reported insufficient credits{scan.paused.billingSetup ? " and no billing is set up" : ""}. Add credits, then resume; nothing is
+              lost or repeated.</>
+            )}
           </span>
           <Button className="button" disabled={busy} onClick={() => onAction("resume")}>
-            <Play size={11} />
+            <PlayFill size={11} />
             Resume scan
           </Button>
         </div>

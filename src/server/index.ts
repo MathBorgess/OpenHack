@@ -8,7 +8,7 @@ import { AccountError, type OpenHackAccount } from "../core/account";
 import { KeyRejectedError } from "../providers/models";
 import type { ProviderId, ProviderRef } from "../shared/providers";
 import { engagementInputSchema, engagementPatchSchema, pentestTriagePatchSchema, type EngagementInput, type EngagementPatch } from "../shared/pentest";
-import { settingsPatchSchema, startScanSchema, triagePatchSchema } from "../shared/contracts";
+import { settingsPatchSchema, projectSettingsPatchSchema, startScanSchema, triagePatchSchema } from "../shared/contracts";
 import { chatAskSchema } from "../shared/chat";
 import { dashboardFile } from "./static";
 import { standalone } from "./embedded";
@@ -22,18 +22,20 @@ import type { Updater } from "../core/updates";
 
 export type DashboardWorkspace = Pick<LocalWorkspace,
   "getSettings" | "updateSettings" | "listScans" | "getScan" | "listFindings" | "listScanFindings" |
-  "getFinding" | "updateFinding" | "startScan" | "resumeScan" | "cancelScan" |
+  "getFinding" | "updateFinding" | "startScan" | "resumeScan" | "cancelScan" | "recheckScan" |
   "configureCredential" | "removeCredential" | "refreshProviders" | "listModels" | "renewClaudeCodeModels" |
   "listChats" | "getChat" | "createChat" | "sendChatMessage" | "decideChatAction" | "stopChat" | "deleteChat"
-> & { pentests?: DashboardPentests; verifyCredential?: LocalWorkspace["verifyCredential"]; account?: DashboardAccount };
+> & Partial<Pick<LocalWorkspace, "getProjectSettings" | "updateProjectSettings" | "repositoryHosts">> & { pentests?: DashboardPentests; verifyCredential?: LocalWorkspace["verifyCredential"]; account?: DashboardAccount };
 
 export type DashboardAccount = Pick<OpenHackAccount, "view" | "startSignIn" | "signOut">;
 
 export type DashboardPentests = Pick<LocalPentests,
   "list" | "get" | "create" | "update" | "remove" | "runs" | "getRun" | "startRun" | "cancelRun" |
   "findings" | "updateFinding" | "setup" | "startDocker" | "prepare" | "runActivity" | "reportMarkdown" | "runFindings" | "resumeRun" | "switchRunModel" |
-  "answerSoundwave" | "hitlCommand" | "revertModelFallback"
+  "answerSoundwave" | "hitlCommand" | "revertModelFallback" | "reachable"
 >;
+
+const reachableSchema = z.object({ address: z.string().trim().min(1).max(2048) }).strict();
 
 /** Pentest forms show the first validation message, which names the field to fix. */
 function pentestInput<T>(schema: z.ZodType<T>, value: unknown): T {
@@ -64,22 +66,28 @@ class HttpError extends Error {
 const resumeSchema = z.object({ steps: z.number().int().min(1).max(30).optional() }).strict();
 const credentialSchema = z.object({ key: z.string().trim().min(1).max(8192).regex(/^[^\s\u0000-\u001f\u007f]+$/) }).strict();
 const emptyBodySchema = z.object({}).strict();
-/** Starting a pentest run: nothing, or a model swap, turn cap override, and/or carryLearnings toggle. */
+/** Starting a pentest run: nothing, or a model swap, turn cap / worker count override, and/or carryLearnings toggle. */
 const startRunSchema = z.object({
   model: z.object({ provider: z.string().trim().min(1).max(200), name: z.string().trim().min(1).max(200) }).strict().optional(),
   maxTurns: z.number().int().min(0).max(200).optional(),
+  workers: z.number().int().min(1).max(8).optional(),
   carryLearnings: z.boolean().optional(),
 }).strict();
-/** Resuming a pentest run: nothing, or an optional model swap and/or per-intent turn cap override. */
+/** Resuming a pentest run: nothing, or an optional model swap, per-intent turn cap, and/or worker count override. */
 const resumeRunSchema = z.object({
   model: z.object({ provider: z.string().trim().min(1).max(200), name: z.string().trim().min(1).max(200) }).strict().optional(),
   maxTurns: z.number().int().min(0).max(200).optional(),
+  workers: z.number().int().min(1).max(8).optional(),
+  // Operator-consented recon re-run on Resume (behind PentestConsentDialog). Absent keeps the continued
+  // run byte-identical (recon skipped, mapped routes reused).
+  resumeRecon: z.array(z.enum(["all", "katana", "nuclei", "scopesentry"])).max(4).optional(),
 }).strict();
 /** Switching provider/model during a live run (requires confirmed consent). */
 const switchModelSchema = z.object({
   model: z.object({ provider: z.string().trim().min(1).max(200), name: z.string().trim().min(1).max(200) }).strict(),
   confirmed: z.literal(true),
   maxTurns: z.number().int().min(0).max(200).optional(),
+  workers: z.number().int().min(1).max(8).optional(),
 }).strict();
 const revertFallbackSchema = z.object({
   role: z.string().trim().min(1).max(80),
@@ -92,7 +100,8 @@ const HITL_CONSENT_EXEMPT = new Set(["reject_allowlist", "gate_deny"]);
 const hitlCommandSchema = z.object({
   action: z.enum([
     "steer", "kill", "resume", "message", "approve_allowlist", "reject_allowlist",
-    "gate_explore", "gate_deny", "gate_chaining", "gate_suggest", "gate_proceed",
+    "gate_explore", "gate_deny", "gate_chaining", "gate_suggest", "gate_proceed", "gate_rerun_recon",
+    "provide_otp", "request_login", "provide_session",
   ]),
   intent: z.string().trim().min(1).max(200).optional(),
   focus: z.string().trim().max(500).optional(),
@@ -107,6 +116,16 @@ const hitlCommandSchema = z.object({
   pathId: z.string().trim().min(1).max(200).optional(),
   target: z.string().trim().max(300).optional(),
   priority: z.number().int().min(0).max(10).optional(),
+  // Recon re-run (gate_rerun_recon): which phase the operator chose to run again.
+  phase: z.enum(["all", "katana", "nuclei", "scopesentry"]).optional(),
+  // provide_otp / request_login / provide_session: login identifier, secret one-time code, or secret
+  // raw authenticated HTTP request pasted by the operator. Secret fields never enter the event stream.
+  login: z.string().trim().min(1).max(120).optional(),
+  code: z.string().trim().min(1).max(32).regex(/^[^\r\n\0]+$/).optional(),
+  rawRequest: z.string().min(1).max(32_768).refine(
+    (value) => !value.includes("\0") && value.trim().length > 0,
+    "rawRequest must be a non-empty HTTP request without NUL bytes.",
+  ).optional(),
   confirmed: z.boolean(),
 }).strict().superRefine((data, ctx) => {
   if (!HITL_CONSENT_EXEMPT.has(data.action) && data.confirmed !== true) {
@@ -127,6 +146,19 @@ const hitlCommandSchema = z.object({
   }
   if (data.action === "gate_suggest" && !data.text) {
     ctx.addIssue({ code: "custom", path: ["text"], message: "text is required for gate_suggest." });
+  }
+  if (data.action === "gate_rerun_recon" && !data.phase) {
+    ctx.addIssue({ code: "custom", path: ["phase"], message: "phase is required for gate_rerun_recon." });
+  }
+  if (data.action === "provide_otp") {
+    if (!data.login) ctx.addIssue({ code: "custom", path: ["login"], message: "login is required for provide_otp." });
+    if (!data.code) ctx.addIssue({ code: "custom", path: ["code"], message: "code is required for provide_otp." });
+  }
+  if (data.action === "request_login" && !data.login) {
+    ctx.addIssue({ code: "custom", path: ["login"], message: "login is required for request_login." });
+  }
+  if (data.action === "provide_session" && !data.rawRequest) {
+    ctx.addIssue({ code: "custom", path: ["rawRequest"], message: "rawRequest is required for provide_session." });
   }
 });
 
@@ -153,7 +185,7 @@ function errorStatus(error: Error): number {
   if (/action already ran|action was cancelled|action is no longer available|wait for the answer to finish/i.test(error.message)) return 409;
   if (/Docker is not running|Docker is not installed|Install Docker|engine is missing|Stop the running pentest/i.test(error.message)) return 409;
   if (/shutting down/i.test(error.message)) return 503;
-  if (/already running|already complete|another process|scan lock|currently running|not running|no resumable checkpoint|storage is busy/i.test(error.message)) return 409;
+  if (/already running|already complete|another process|scan lock|currently running|not running|while this run is active|not waiting|no resumable checkpoint|storage is busy/i.test(error.message)) return 409;
   if (/invalid|must |requires?|cannot |can't |not a directory|no folder at|ENOENT|not resumable|API.key|no source/i.test(error.message)) return 400;
   return 500;
 }
@@ -225,7 +257,11 @@ export function startDashboard(options: DashboardOptions): Bun.Server<void> {
           return json({ stopping: true }, 202);
         }
         if (path === "/api/scans") {
-          if (method === "GET") return json({ scans: await workspace.listScans() });
+          if (method === "GET") {
+            const scans = await workspace.listScans();
+            const hosts = await workspace.repositoryHosts?.(scans.map(scan => scan.root));
+            return json({ scans, ...(hosts ? { hosts } : {}) });
+          }
           if (method === "POST") return json({ scan: await workspace.startScan(startScanSchema.parse(await body(request))) }, 202);
           throw new HttpError(405, "Method not allowed.");
         }
@@ -234,7 +270,7 @@ export function startDashboard(options: DashboardOptions): Bun.Server<void> {
           if (method !== "GET") throw new HttpError(405, "Method not allowed.");
           return json({ findings: await workspace.listScanFindings(routeId(decodeURIComponent(scanFindingsRoute[1]!))) });
         }
-        const scanRoute = path.match(/^\/api\/scans\/([^/]+)(?:\/(resume|cancel))?$/);
+        const scanRoute = path.match(/^\/api\/scans\/([^/]+)(?:\/(resume|cancel|recheck))?$/);
         if (scanRoute) {
           const id = routeId(decodeURIComponent(scanRoute[1]!));
           const action = scanRoute[2];
@@ -243,7 +279,21 @@ export function startDashboard(options: DashboardOptions): Bun.Server<void> {
             const input = await body(request);
             if (action === "resume") return json({ scan: await workspace.resumeScan(id, resumeSchema.parse(input)) }, 202);
             z.object({}).strict().parse(input);
+            if (action === "recheck") return json({ scan: await workspace.recheckScan(id) }, 202);
             return json({ scan: await workspace.cancelScan(id) });
+          }
+          throw new HttpError(405, "Method not allowed.");
+        }
+        if (path === "/api/projects/settings") {
+          if (!workspace.getProjectSettings || !workspace.updateProjectSettings) throw new HttpError(404, "API route not found.");
+          if (method === "GET") {
+            const root = url.searchParams.get("root");
+            if (!root) throw new HttpError(400, "Choose a project.");
+            return json({ project: await workspace.getProjectSettings(root) });
+          }
+          if (method === "PATCH") {
+            const { root, ...settings } = projectSettingsPatchSchema.parse(await body(request));
+            return json({ project: await workspace.updateProjectSettings(root, settings) });
           }
           throw new HttpError(405, "Method not allowed.");
         }
@@ -323,6 +373,12 @@ export function startDashboard(options: DashboardOptions): Bun.Server<void> {
             if (method === "GET") return json({ setup: await pentests.setup() });
             throw new HttpError(405, "Method not allowed.");
           }
+          if (path === "/api/pentests/reachable") {
+            // A POST, so another site cannot use it to probe the network.
+            if (method !== "POST") throw new HttpError(405, "Method not allowed.");
+            const { address } = pentestInput(reachableSchema, await body(request));
+            return json({ reachable: await pentests.reachable(address) });
+          }
           if (path === "/api/pentests/docker/start" || path === "/api/pentests/sandbox/prepare") {
             if (method !== "POST") throw new HttpError(405, "Method not allowed.");
             if (!emptyBodySchema.safeParse(await body(request)).success) throw new HttpError(400, "This action expects an empty JSON object.");
@@ -368,7 +424,14 @@ export function startDashboard(options: DashboardOptions): Bun.Server<void> {
           if (hitlMatch) {
             if (method !== "POST") throw new HttpError(405, "Method not allowed.");
             const parsed = hitlCommandSchema.safeParse(await body(request));
-            if (!parsed.success) throw new HttpError(400, "A HITL command expects an action and confirmed consent.");
+            if (!parsed.success) {
+              const issue = parsed.error.issues[0];
+              const detail = issue ? `${issue.path.length ? `${issue.path.join(".")}: ` : ""}${issue.message}` : "";
+              throw new HttpError(
+                400,
+                detail ? `Invalid HITL command (${detail}).` : "A HITL command expects an action and confirmed consent.",
+              );
+            }
             return json(await pentests.hitlCommand(hitlMatch[1]!, hitlMatch[2]!, parsed.data));
           }
           const runMatch = path.match(/^\/api\/pentests\/([a-f0-9-]{36})\/runs(?:\/([a-f0-9-]{36})(?:\/(cancel|resume|switch-model|revert-fallback))?)?$/);

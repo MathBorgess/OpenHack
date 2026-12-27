@@ -1,7 +1,8 @@
 import { useId, type SVGProps } from "react";
-import { isCustomRef, type ProviderRef } from "../../../src/shared/providers";
+import { customRefId, isCustomRef, type ProviderRef } from "../../../src/shared/providers";
 import { Plug } from "./nucleo-icons";
 import { brandMarks } from "./provider-brand-marks";
+import { presetForUrl } from "../provider-presets";
 
 /**
  * Official provider marks. Claude and Codex match company/app
@@ -113,4 +114,21 @@ export function BrandMark({ brand, size = 16, ...props }: Props & { brand: strin
       ))}
     </svg>
   );
+}
+
+/**
+ * A provider's logo anywhere it is shown: a hosted preset (OpenRouter,
+ * Together, …) saved as a custom endpoint shows its brand mark; every other
+ * provider shows its own mark. Pass `endpoints` to resolve a custom ref to its
+ * saved base URL and preset; without them a custom ref falls back to the plug
+ * glyph. Keeps the fork's brand presets/logos (see presetForUrl + BrandMark).
+ */
+export function ProviderMark({
+  provider,
+  endpoints = [],
+  ...props
+}: Props & { provider: ProviderRef; endpoints?: readonly { id: string; baseUrl: string }[] }) {
+  const endpoint = isCustomRef(provider) ? endpoints.find((item) => item.id === customRefId(provider)) : undefined;
+  const brand = endpoint ? presetForUrl(endpoint.baseUrl)?.brand : undefined;
+  return brand ? <BrandMark brand={brand} {...props} /> : <ProviderIcon provider={provider} {...props} />;
 }

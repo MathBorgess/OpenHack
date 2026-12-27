@@ -2,15 +2,14 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Radio } from "@base-ui/react/radio";
 import { RadioGroup } from "@base-ui/react/radio-group";
 import type { DirectoryPickResponse, Report, ScanResponse, SettingsResponse } from "../../../src/shared/contracts";
-import { customRefId, isCustomRef, providerLabel, type ProviderModel, type ProviderModelsResponse, type ProviderRef } from "../../../src/shared/providers";
+import { providerLabel, type ProviderModel, type ProviderModelsResponse, type ProviderRef } from "../../../src/shared/providers";
 import { ApiError, errorMessage, request } from "../api";
 import { Button, Input, Select } from "../components/controls";
 import { FolderPicker } from "../components/FolderPicker";
 import { ArrowLeft, Folder, Play } from "../components/nucleo-icons";
-import { BrandMark, ProviderIcon } from "../components/provider-icons";
+import { ProviderMark } from "../components/provider-icons";
 import { ErrorBanner, relative } from "../components/ui";
 import { projectOptions } from "../project-options";
-import { presetForUrl } from "../provider-presets";
 import { hashParts } from "../url-state";
 import { useRequestGate } from "../use-request-gate";
 import "./settings.css";
@@ -32,13 +31,6 @@ export function newScanHash(prefill: { path?: string; provider?: string; model?:
   return `#/scans/new${query ? `?${query}` : ""}`;
 }
 export const openNewScan = (prefill?: Parameters<typeof newScanHash>[0]) => { window.location.hash = newScanHash(prefill).slice(1); };
-
-/** A provider's logo: a hosted preset's brand for its saved endpoint, else the provider's own mark. */
-function ProviderMark({ refId, endpoints }: { refId: ProviderRef; endpoints: { id: string; baseUrl: string }[] }) {
-  const endpoint = isCustomRef(refId) ? endpoints.find((item) => item.id === customRefId(refId)) : undefined;
-  const brand = endpoint ? presetForUrl(endpoint.baseUrl)?.brand : undefined;
-  return brand ? <BrandMark brand={brand} size={14} aria-hidden="true" /> : <ProviderIcon provider={refId} size={14} aria-hidden="true" />;
-}
 
 /**
  * Run a scan, as a page: choose a project scanned before or another folder,
@@ -249,7 +241,7 @@ export function NewScanPage({ scans, onStarted, onCancel }: {
                     value={chosen ?? ""}
                     disabled={busy}
                     onValueChange={(value) => { setProvider(value as ProviderRef); setModel(""); }}
-                    options={readyProviders.map((ref) => ({ value: ref, label: providerLabel(ref, settings.customEndpoints), icon: <ProviderMark refId={ref} endpoints={settings.customEndpoints ?? []} /> }))}
+                    options={readyProviders.map((ref) => ({ value: ref, label: providerLabel(ref, settings.customEndpoints), icon: <ProviderMark provider={ref} endpoints={settings.customEndpoints ?? []} /> }))}
                   />
                 </label>
                 <label className="field">

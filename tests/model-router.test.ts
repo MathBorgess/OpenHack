@@ -173,3 +173,56 @@ test("a billable 200 refusal still records the tokens it consumed", async () => 
     await router.stop();
   }
 });
+
+test("model router accepts >32 tools and nullish optional fields, and reports schema errors distinctly from invalid JSON", async () => {
+  let forwarded: Record<string, unknown> | undefined;
+  const fakeFetch = (async (_url: string, init?: RequestInit) => {
+    forwarded = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+    return Response.json({
+      choices: [{ message: { role: "assistant", content: "ok" } }],
+      usage: { prompt_tokens: 10, completion_tokens: 5 },
+    });
+  }) as unknown as typeof fetch;
+  const router = new ModelRouter({ fetch: fakeFetch });
+  const session = router.open({
+    defaultPick: { provider: "openai", name: "gpt" },
+    roles: {},
+    usd: 200,
+  }, [
+    { pick: { provider: "openai", name: "gpt" }, label: "OpenAI", api: "chat_completions", baseUrl: "https://api.openai.com/v1", key: "k" },
+  ]);
+  try {
+    const tools = Array.from({ length: 42 }, (_, idx) => ({
+      type: "function",
+      function: { name: `tool_${idx}`, parameters: { type: "object", properties: {} } },
+    }));
+    const ok = await fetch(`${session.baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${session.token}` },
+      body: JSON.stringify({
+        messages: [{ role: "user", content: "hi" }],
+        tools,
+        reasoning_effort: null,
+        openhack_intent: "x".repeat(260),
+      }),
+    });
+    expect(ok.status).toBe(200);
+    expect(Array.isArray(forwarded?.tools)).toBe(true);
+    expect((forwarded?.tools as unknown[]).length).toBe(42);
+    expect("reasoning_effort" in (forwarded ?? {})).toBe(false);
+
+    // Schema error returns a distinct field diagnostic instead of claiming invalid JSON.
+    const badSchema = await fetch(`${session.baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${session.token}` },
+      body: JSON.stringify({ messages: [] }),
+    });
+    expect(badSchema.status).toBe(400);
+    const body = await badSchema.json() as { error?: { message?: string } };
+    expect(body.error?.message).toContain("Invalid model request:");
+    expect(body.error?.message).toContain("messages");
+  } finally {
+    session.close();
+    await router.stop();
+  }
+});

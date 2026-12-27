@@ -70,17 +70,17 @@ export interface ModelRouterOptions {
 const HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "host.docker.internal"]);
 const requestSchema = z.object({
   messages: z.array(z.unknown()).min(1).max(5000),
-  tools: z.array(z.unknown()).max(32).optional(),
+  tools: z.array(z.unknown()).max(128).nullish(),
   tool_choice: z.unknown().optional(),
   response_format: z.unknown().optional(),
-  stream: z.boolean().optional(),
-  reasoning_effort: z.string().optional(),
+  stream: z.boolean().nullish(),
+  reasoning_effort: z.string().nullish(),
   reasoning: z.unknown().optional(),
-  prompt_cache_key: z.string().max(256).optional(),
-  openhack_role: z.string().max(80).optional(),
-  openhack_specialist: z.string().max(80).optional(),
-  openhack_intent: z.string().max(200).optional(),
-  model: z.string().optional(),
+  prompt_cache_key: z.string().max(256).nullish(),
+  openhack_role: z.string().max(120).nullish(),
+  openhack_specialist: z.string().max(120).nullish(),
+  openhack_intent: z.string().max(500).nullish(),
+  model: z.string().nullish(),
 }).passthrough();
 
 function slotKey(pick: ModelPick): string {
@@ -146,6 +146,8 @@ export class ModelRouter {
     return Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
+      maxRequestBodySize: 16 * 1024 * 1024,
+      idleTimeout: 255,
       fetch: (request) => this.handle(request),
     });
   }
@@ -162,9 +164,18 @@ export class ModelRouter {
     const token = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? "";
     const session = this.sessions.get(token);
     if (!session) return Response.json({ error: { message: "Unknown or ended pentest key." } }, { status: 401 });
-    let body: z.infer<typeof requestSchema>;
-    try { body = requestSchema.parse(await request.json()); }
+    let rawJson: unknown;
+    try { rawJson = await request.json(); }
     catch { return Response.json({ error: { message: "The model request was not valid JSON." } }, { status: 400 }); }
+    const parsed = requestSchema.safeParse(rawJson);
+    if (!parsed.success) {
+      const summary = parsed.error.issues
+        .slice(0, 4)
+        .map(issue => `${issue.path.join(".") || "body"} (${issue.code})`)
+        .join("; ");
+      return Response.json({ error: { message: `Invalid model request: ${summary}` } }, { status: 400 });
+    }
+    const body = parsed.data;
     if (body.stream) return Response.json({ error: { message: "Streaming is not supported." } }, { status: 400 });
     try {
       return await session.complete(body, request.signal);
@@ -224,8 +235,8 @@ class Session {
   }
 
   async complete(body: z.infer<typeof requestSchema>, signal: AbortSignal): Promise<Response> {
-    const role = roleForRequest(body.openhack_role, body.openhack_specialist);
-    const intent = body.openhack_intent;
+    const role = roleForRequest(body.openhack_role ?? undefined, body.openhack_specialist ?? undefined);
+    const intent = body.openhack_intent ?? undefined;
     const primary = this.pinned.get(role) ?? this.map.roles[role] ?? this.map.defaultPick;
     try {
       return await this.ask(primary, body, signal, role, intent, false);
@@ -281,8 +292,9 @@ class Session {
 
   private forwardBody(body: z.infer<typeof requestSchema>, slot: RouterSlot): Record<string, unknown> {
     const { openhack_role: _role, openhack_specialist: _specialist, openhack_intent: _intent, ...rest } = body;
+    const cleaned = Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== null));
     return {
-      ...rest,
+      ...cleaned,
       model: slot.pick.name,
       ...(slot.accessProgram ? { access_programs: { cyber: slot.accessProgram } } : {}),
     };

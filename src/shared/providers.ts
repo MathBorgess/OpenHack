@@ -7,8 +7,8 @@ export const providerDefinitions: Record<ProviderId, {label: string; defaultMode
   anthropic: {label: "Anthropic API", defaultModel: "claude-sonnet-4-6", description: "Uses your Anthropic API key. Billed to your Anthropic API account.", pentests: false},
   morph: {label: "Morph", defaultModel: "morph-glm53-744b", description: "Uses your Morph API key. Open models served by Morph, billed to your Morph account.", pentests: true},
   notholy: {label: "NotHoly", defaultModel: "notholy-vector", description: "Uses your NotHoly API key (NOTHOLY_API_KEY). Abliterated models served by NotHoly.", pentests: true},
-  codex: {label: "Codex", defaultModel: "gpt-6-sol", description: "Uses your installed Codex CLI and its existing login. ChatGPT plan limits or API billing apply based on that login.", pentests: false},
-  "claude-code": {label: "Claude Code", defaultModel: "claude-opus-4-8", description: "Uses your installed Claude Code CLI and its Claude login. Your plan's usage limits apply.", pentests: false},
+  codex: {label: "Codex", defaultModel: "gpt-6-sol", description: "Uses your installed Codex CLI and its existing login. ChatGPT plan limits or API billing apply based on that login.", pentests: true},
+  "claude-code": {label: "Claude Code", defaultModel: "claude-opus-4-8", description: "Uses your installed Claude Code CLI and its Claude login. Your plan's usage limits apply.", pentests: true},
 };
 
 /** Morph's OpenAI-compatible API. */
@@ -63,6 +63,24 @@ export const isCustomRef = (ref: string): ref is `custom:${string}` => ref.start
 export const customRefId = (ref: string): string => ref.slice("custom:".length);
 /** The credential slot for an endpoint's key: `custom:<id>`. */
 export const customKeyName = (id: string): string => `custom:${id}`;
+
+/**
+ * Whether a configured provider is eligible for pentests: every API provider marked `pentests`, every saved
+ * custom endpoint (hosted presets included), and the subscription CLIs (Codex, Claude Code), which reach the
+ * engine through the local bridge. Fork note: our `providerDefinitions` marks codex/claude-code `pentests: true`
+ * so this stays identical to the previous hardcoded eligibility; upstream marks them false and excludes them.
+ */
+export function canRunPentests(ref: string, endpoints: readonly { id: string; baseUrl?: string }[] = []): boolean {
+  if (!isCustomRef(ref)) return (providerDefinitions as Record<string, { pentests?: boolean }>)[ref]?.pentests === true;
+  return endpoints.some((item) => item.id === customRefId(ref));
+}
+
+export function isOpenCodeGoEndpoint(baseUrl: string): boolean {
+  try {
+    const url = new URL(baseUrl);
+    return url.origin === "https://opencode.ai" && url.pathname.replace(/\/+$/, "") === "/inference/go/openai/v1";
+  } catch { return false; }
+}
 
 /** A display label for a provider ref. Custom endpoints need the endpoint list to resolve their name. */
 export function providerLabel(ref: string, customEndpoints: { id: string; name: string }[] = []): string {
