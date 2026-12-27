@@ -1,0 +1,424 @@
+/* Geist styles for this fork's restyled Dashboard, Scans list, Scan detail and
+   Scan progress pages. Ported per-rule from upstream OpenHack's geist-pages.css
+   and styles.css and reconciled with the fork: it carries ONLY the rules the
+   restyled markup needs. Every rule is either scoped to `.geist-page` — which
+   only the Home, Dashboard and Scans pages carry, never Findings, Pentests or
+   Settings — or named with a class unique to the new markup (`.progress-*`,
+   `.scan-provider-stack`, `.scan-reason`, `.status-mark`, `.dash-item-status`),
+   so no other page is affected. The fork threads `settings.customEndpoints`
+   explicitly instead of an endpoints context, so no provider plumbing is here. */
+
+.geist-page {
+  --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  --scan-line: var(--line);
+}
+
+/* ---- Scans table: provider stack, elapsed, reason rows (base component) ---- */
+.scans-scroll {
+  flex: 1 1 auto;
+  max-height: none;
+}
+.scan-provider-stack {
+  position: relative;
+  display: inline-block;
+  width: 33px;
+  height: 32px;
+  flex-shrink: 0;
+}
+.scan-provider-mark {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 19px;
+  height: 19px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--panel);
+  color: var(--fg-2);
+}
+.scan-provider-stack[data-count="1"] .scan-provider-mark { left: 7px; top: 6px; }
+.scan-provider-stack[data-count="2"] .scan-provider-mark:first-child { left: 0; top: 6px; }
+.scan-provider-stack[data-count="2"] .scan-provider-mark:last-child { left: 14px; top: 6px; }
+.scan-provider-stack[data-count="3"] .scan-provider-mark:first-child { left: 0; top: 0; }
+.scan-provider-stack[data-count="3"] .scan-provider-mark:nth-child(2) { left: 14px; top: 0; }
+.scan-provider-stack[data-count="3"] .scan-provider-mark:nth-child(3) { left: 7px; top: 13px; }
+.scan-provider-stack[data-count="many"] {
+  display: grid;
+  grid-template-columns: repeat(3, 11px);
+  grid-auto-rows: 12px;
+  width: 41px;
+  height: auto;
+  min-height: 30px;
+}
+.scan-provider-stack[data-count="many"] .scan-provider-mark { position: relative; }
+.scan-elapsed {
+  white-space: nowrap;
+}
+.scans-table .scan-row-with-reason td {
+  border-bottom: 0;
+}
+.scans-table .scan-row-reason td {
+  height: 54px;
+  padding: 0 16px 10px;
+}
+.scans-table .scan-spacer td {
+  padding: 0;
+  border: 0;
+}
+.scan-reason {
+  display: block;
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 18px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.scan-reason-paused { color: var(--amber); }
+.scan-reason-info { color: var(--low-fg); }
+.scan-reason-failed { color: var(--danger); }
+.table-pagination {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.table-pagination .button {
+  min-height: 28px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+/* ---- Geist-scoped tuning for the scans table (5 columns) ---- */
+.geist-page .breadcrumb {
+  font-family: var(--mono);
+  letter-spacing: 0;
+  text-transform: uppercase;
+}
+.geist-page .scans-scroll { flex: 0 1 auto; }
+.geist-page .scans-table {
+  min-width: 908px;
+  font-size: 14px;
+  line-height: 20px;
+}
+.geist-page .scans-table :is(th, td) { padding-left: 0; }
+.geist-page .scans-table :is(th, td):first-child { padding-left: 13px; }
+.geist-page .scans-table :is(th, td):last-child { padding-right: 13px; }
+.geist-page .scans-table th {
+  font-family: var(--mono);
+  line-height: 16px;
+  letter-spacing: 0;
+  text-transform: uppercase;
+}
+.geist-page .scans-table th:nth-child(1) { width: auto; }
+.geist-page .scans-table th:nth-child(2) { width: 250px; }
+.geist-page .scans-table th:nth-child(3) { width: 150px; }
+.geist-page .scans-table th:nth-child(4) { width: 210px; }
+.geist-page .scans-table th:nth-child(5) { width: 112px; }
+/* The list's virtualizer estimates 62px per row (ScansList). */
+.geist-page .scans-table .row-link td { height: 62px; }
+.geist-page .scans-table .scan-row-reason td { padding: 0 13px 10px; }
+.geist-page .scans-table .scan-spacer td { height: 0; padding: 0; }
+.geist-page .scans-table .project-name > span { font-weight: 500; }
+.geist-page .scans-table .project-name small {
+  font-family: var(--mono);
+  line-height: 16px;
+  letter-spacing: 0;
+}
+.geist-page .scans-table .provider-cell { padding-right: 20px; }
+.geist-page .scans-table .provider-cell small { font-family: inherit; line-height: 16px; }
+.geist-page .scans-table .scan-status {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+.geist-page .scans-table .status { font-size: 14px; }
+.geist-page .scans-table .scan-elapsed {
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 16px;
+  letter-spacing: 0;
+}
+.geist-page .scans-table .severity-summary { gap: 0; font-size: 14px; color: var(--fg); }
+.geist-page .scans-table .muted:not(.scan-elapsed) { font-size: 14px; }
+/* Fixed slots, so the counts line up from row to row. */
+.geist-page .scans-table .severity-summary > span:not(.muted):nth-child(1) { min-width: 98px; }
+.geist-page .scans-table .severity-summary > span:not(.muted):nth-child(2) { min-width: 76px; }
+.geist-page .scans-table .severity-summary > span:not(.muted) { padding-right: 10px; }
+.geist-page .scans-table .date-cell { font-family: var(--mono); letter-spacing: 0; }
+.geist-page .scan-reason { border-radius: 8px; }
+.geist-page .scan-provider-mark { border-color: transparent; background: transparent; }
+.geist-page .table-footer > span,
+.geist-page .table-pagination > span {
+  font-family: var(--mono);
+  font-size: 12px;
+  letter-spacing: 0;
+  color: var(--fg-3);
+}
+.geist-page .table-pagination .button { height: 32px; }
+@media (hover: hover) {
+  .geist-page .scans-table tbody tr:hover { background: transparent; }
+  .geist-page .scans-table tbody .row-link:hover td { background: var(--menu-hover); }
+}
+@media (max-width: 760px) {
+  .geist-page .scans-scroll { width: calc(100% - 32px); }
+}
+
+/* ---- Dashboard "Recent scans" status column + project severity chips ---- */
+.dash-item-status {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  flex-shrink: 0;
+  width: 88px;
+}
+.geist-page .dash-item .status { width: auto; font-size: 14px; }
+.geist-page .dash-item-count { width: 100px; font-size: 14px; color: var(--fg); }
+.geist-page .dash-item-time { width: 76px; }
+.geist-page .dash-item-side { gap: 1px; font-size: 14px; }
+.geist-page .dash-item-side small > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.geist-page .dash-provider {
+  width: 33px;
+  height: 32px;
+  border: 0;
+  background: transparent;
+}
+
+/* ---- Scan progress: stages, tasks and activity (ScanProgress) ---- */
+.progress-section {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  container-type: inline-size;
+}
+.progress-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.progress-toolbar .select-trigger {
+  width: 160px;
+  height: 36px;
+  padding: 0 12px;
+  border-color: var(--scan-line);
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 400;
+}
+.progress-phase {
+  margin-left: auto;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--fg-3);
+}
+.progress-count,
+.progress-running,
+.progress-tally,
+.progress-time {
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.progress-toolbar .progress-count { padding-left: 8px; }
+.progress-note {
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--fg-3);
+}
+.progress-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 240px 100px 80px 110px;
+  align-items: center;
+  width: 100%;
+  text-align: left;
+}
+.is-scanning .progress-row { grid-template-columns: minmax(0, 1fr) 240px 100px 70px 80px 110px; }
+.progress-row > :nth-child(n + 4) { text-align: right; }
+.progress-labels { padding-bottom: 6px; }
+/* The hover background reaches 12px past the text, which stays on the page's edges. */
+.progress-stage,
+.progress-activity-toggle {
+  width: calc(100% + 24px);
+  margin-inline: -12px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--fg);
+}
+.progress-stage:disabled { opacity: 1; cursor: default; }
+.progress-stage:disabled .progress-name svg { visibility: hidden; }
+.progress-name {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 500;
+}
+.progress-stage svg,
+.progress-activity-toggle > svg { flex-shrink: 0; }
+.progress-name > svg,
+.progress-activity-toggle > svg {
+  color: var(--fg-3);
+  transition: transform 150ms ease;
+}
+[aria-expanded="true"] > .progress-name > svg,
+.progress-activity-toggle[aria-expanded="true"] > svg { transform: rotate(90deg); }
+.progress-models {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding-right: 16px;
+}
+.progress-models > span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.progress-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+/* One status mark for stages, tasks and the filter: the same rounded square as severity. */
+.status-mark {
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--tone);
+}
+.status-mark.tone-success { --tone: #43b548; }
+.status-mark.tone-plain { --tone: var(--fg); }
+.status-mark.tone-running { --tone: var(--amber); animation: pulse 1.6s ease-in-out infinite; }
+.status-mark.tone-any { background: none; box-shadow: inset 0 0 0 1px var(--fg-3); }
+.progress-status.tone-running,
+.progress-status.tone-warning { color: var(--amber); }
+.progress-status.tone-danger { color: var(--danger); }
+.progress-status.tone-muted { color: var(--fg-3); }
+.progress-running.is-zero { color: var(--fg-4); }
+.progress-time { color: var(--fg-3); }
+.progress-tasks { padding: 8px 0 10px 22px; }
+.progress-tasks ul,
+.progress-activity ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.progress-tasks li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 5px 0;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--fg);
+}
+.progress-tasks li.is-waiting { color: var(--fg-3); }
+.progress-task-title,
+.progress-task-source {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.progress-task-source {
+  flex-shrink: 3;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--fg-3);
+}
+/* A fixed width keeps the marks in one line down the list. */
+.progress-result {
+  flex: 0 0 92px;
+  margin-left: auto;
+}
+.progress-tasks .progress-time {
+  min-width: 60px;
+  text-align: right;
+}
+.progress-more {
+  padding: 5px 0;
+  border: 0;
+  background: none;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--fg-3);
+}
+.progress-activity-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+}
+.progress-activity h3 {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+}
+.progress-activity .progress-count { color: var(--fg-3); }
+.progress-latest {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-3);
+}
+.progress-activity ul {
+  max-height: 360px;
+  overflow: auto;
+}
+.progress-activity li {
+  display: flex;
+  align-items: baseline;
+  gap: 24px;
+  padding: 6px 0;
+  font-size: 13px;
+  line-height: 18px;
+}
+.progress-activity time {
+  flex-shrink: 0;
+  min-width: 76px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.progress-activity li > span { overflow-wrap: anywhere; }
+@media (hover: hover) {
+  .progress-stage[aria-expanded="false"]:not(:disabled):hover,
+  .progress-activity-toggle[aria-expanded="false"]:hover { background: var(--menu-hover); }
+  .progress-stage:hover .progress-name svg,
+  .progress-activity-toggle:hover > svg,
+  .progress-more:hover { color: var(--fg); }
+}
+/* Narrow: the model moves under the stage name, and agent time drops to its own line. */
+@container (max-width: 720px) {
+  .progress-labels { display: none; }
+  .progress-row.progress-stage {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 4px 12px;
+  }
+  .progress-models { grid-row: 2; grid-column: 1 / 3; padding: 0 0 0 22px; }
+  .progress-status { grid-row: 1; grid-column: 2; }
+  .progress-running { display: none; }
+  .progress-tally { grid-row: 1; grid-column: 3; }
+  .progress-stage .progress-time { grid-row: 2; grid-column: 3; }
+  .progress-task-source { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .status-mark.tone-running { animation: none; }
+}
