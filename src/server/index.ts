@@ -98,7 +98,7 @@ const hitlCommandSchema = z.object({
   action: z.enum([
     "steer", "kill", "resume", "message", "approve_allowlist", "reject_allowlist",
     "gate_explore", "gate_deny", "gate_chaining", "gate_suggest", "gate_proceed", "gate_rerun_recon",
-    "provide_otp", "request_login",
+    "provide_otp", "request_login", "provide_session",
   ]),
   intent: z.string().trim().min(1).max(200).optional(),
   focus: z.string().trim().max(500).optional(),
@@ -115,11 +115,14 @@ const hitlCommandSchema = z.object({
   priority: z.number().int().min(0).max(10).optional(),
   // Recon re-run (gate_rerun_recon): which phase the operator chose to run again.
   phase: z.enum(["all", "katana", "nuclei", "scopesentry"]).optional(),
-  // provide_otp / request_login: the login whose one-time code is being supplied (provide_otp) or whose
-  // session login the operator is prioritising (request_login). The provide_otp code is a secret — the
-  // server keeps it out of the run's event stream and the engine never logs it; request_login carries no code.
+  // provide_otp / request_login / provide_session: login identifier, secret one-time code, or secret
+  // raw authenticated HTTP request pasted by the operator. Secret fields never enter the event stream.
   login: z.string().trim().min(1).max(120).optional(),
   code: z.string().trim().min(1).max(32).regex(/^[^\r\n\0]+$/).optional(),
+  rawRequest: z.string().min(1).max(32_768).refine(
+    (value) => !value.includes("\0") && value.trim().length > 0,
+    "rawRequest must be a non-empty HTTP request without NUL bytes.",
+  ).optional(),
   confirmed: z.boolean(),
 }).strict().superRefine((data, ctx) => {
   if (!HITL_CONSENT_EXEMPT.has(data.action) && data.confirmed !== true) {
@@ -150,6 +153,9 @@ const hitlCommandSchema = z.object({
   }
   if (data.action === "request_login" && !data.login) {
     ctx.addIssue({ code: "custom", path: ["login"], message: "login is required for request_login." });
+  }
+  if (data.action === "provide_session" && !data.rawRequest) {
+    ctx.addIssue({ code: "custom", path: ["rawRequest"], message: "rawRequest is required for provide_session." });
   }
 });
 
