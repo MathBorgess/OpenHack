@@ -4,7 +4,7 @@ import { z } from "zod";
 import { reasoningEfforts, type AgentClient } from "../harnesses/code-scanning/openai";
 import { createClient, defaultModel, openAiAccessProgram, providerStatuses, requireProvider } from "../providers";
 import { KeyRejectedError, checkEndpointKey, listProviderModels, morphCatalog, morphPrices, renewClaudeCodeCatalog } from "../providers/models";
-import { LEGACY_CUSTOM_ID, MORPH_BASE_URL, NOTHOLY_BASE_URL, customEndpointSchema, customKeyName, providerLabel, customRef, customRefId, isCustomRef } from "../shared/providers";
+import { LEGACY_CUSTOM_ID, MORPH_BASE_URL, NOTHOLY_BASE_URL, canRunPentests, customEndpointSchema, customKeyName, providerLabel, customRef, customRefId, isCustomRef } from "../shared/providers";
 import type { CustomEndpoint, ProviderModel, ProviderRef } from "../shared/providers";
 import { initializeExecution, newReport, scan, ScanControl, type ScanLimits } from "../harnesses/code-scanning/scanner";
 
@@ -183,7 +183,7 @@ export class LocalWorkspace {
     const statuses = await providerStatuses(false, saved, endpoints);
     const ready = (ref: ProviderRef) => !!statuses.find(status => status.id === ref)?.ready;
     // Providers that can run pentests: OpenAI, Morph, NotHoly, every custom endpoint, and (through the bridge) Codex and Claude Code.
-    const canPentest = (ref: ProviderRef) => ref === "openai" || ref === "morph" || ref === "notholy" || ref === "codex" || ref === "claude-code" || isCustomRef(ref);
+    const canPentest = (ref: ProviderRef) => canRunPentests(ref, endpoints);
     const candidates: ProviderRef[] = ["openai", "morph", "notholy", ...endpoints.map(e => customRef(e.id)), "codex", "claude-code"];
     let provider: ProviderRef | undefined;
     let model: string | undefined;
