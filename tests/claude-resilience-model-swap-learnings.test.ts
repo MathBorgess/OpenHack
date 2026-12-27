@@ -628,6 +628,9 @@ describe("Activity 7 & 8: cross-run learnings extraction, secret scrubbing, and 
     expect(sessionModal).toContain("<PentestConsentDialog");
     expect(sessionModal).toContain('action: "provide_session"');
     expect(sessionModal).toContain("confirmed: true");
+    // Live Extend time button must route extend_time strictly through PentestConsentDialog with confirmed: true.
+    expect(runPage).toContain("Extend time");
+    expect(runPage).toContain('action: "extend_time"');
 
     const { sessionExpiredAlert } = await import("../web/src/pages/pentests/cognition");
     const expired = sessionExpiredAlert([
@@ -642,5 +645,60 @@ describe("Activity 7 & 8: cross-run learnings extraction, secret scrubbing, and 
       { at: "2026-12-27T14:27:00Z", event: "session_established", login: "customer" },
     ]);
     expect(renewed).toBeNull();
+  });
+
+  test("hitlCommand (extend_time) enforces consent, bounds minutes to 5..240, and streams to live run", async () => {
+    const home = await mkdtemp(join(tmpdir(), "openhack-extend-time-"));
+    const delivered: string[] = [];
+    let releaseRun!: () => void;
+    try {
+      const launcher: HarnessLauncher = opts => ({
+        done: new Promise<number>(resolve => {
+          releaseRun = () => {
+            opts.onEvent({ at: new Date().toISOString(), event: "done", state: "cancelled" });
+            resolve(130);
+          };
+        }),
+        async writeHitl(text) {
+          delivered.push(text);
+        },
+        stop() { releaseRun(); },
+      });
+      const pentests = new LocalPentests({
+        home,
+        skipChecks: true,
+        launcher,
+        model: async () => ({ ok: true, label: "NotHoly", ref: "notholy", model: "notholy-vector", api: "chat_completions", key: "k" }),
+      });
+      const created = await pentests.create({
+        name: "Live Extend Time",
+        targetUrl: "https://api.example.com",
+        scope: ["api.example.com"],
+        authorization: { confirmed: true, authorizedBy: "Owner", reference: "REF-EXT" },
+      });
+      const run = await pentests.startRun(created.id);
+      await expect(pentests.hitlCommand(created.id, run.id, {
+        action: "extend_time",
+        minutes: 60,
+        confirmed: false,
+      })).rejects.toThrow(/consent/i);
+      await expect(pentests.hitlCommand(created.id, run.id, {
+        action: "extend_time",
+        minutes: 500,
+        confirmed: true,
+      })).rejects.toThrow(/5 and 240/i);
+      const ok = await pentests.hitlCommand(created.id, run.id, {
+        action: "extend_time",
+        minutes: 60,
+        confirmed: true,
+      });
+      expect(ok.ok).toBe(true);
+      expect(delivered.length).toBe(1);
+      expect(delivered[0]).toContain('"action":"extend_time"');
+      expect(delivered[0]).toContain('"minutes":60');
+      releaseRun();
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
   });
 });
