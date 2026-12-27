@@ -1,11 +1,10 @@
 import type { FindingRecord, Report } from "../../../src/shared/contracts";
-import { navigate, routeHash } from "../App";
 import { Button } from "../components/controls/Button";
 import { Tooltip } from "../components/controls/Tooltip";
 import { openNewScan } from "./NewScanPage";
 import { ChevronRight, GitHub, Play, Plus } from "../components/nucleo-icons";
 import { dateTime, EmptyState, Loading, relative, SearchField, Status } from "../components/ui";
-import { projectOptions } from "../project-options";
+import { projectHash, projectOptions, projectSlugs } from "../project-options";
 import { useUrlState } from "../url-state";
 
 const SEVERITIES = ["critical", "high", "medium", "low"] as const;
@@ -28,6 +27,7 @@ export function ProjectsPage({
   const [query, setQuery] = useUrlState("q", "");
   const setScanPath = (path: string) => openNewScan({ path });
   const labels = new Map(projectOptions(scans).map((option) => [option.value, option.label]));
+  const slugs = projectSlugs(scans);
   const projects = [...labels.keys()].map((root) => {
     const projectScans = scans.filter((scan) => scan.root === root);
     const open = findings.filter((finding) => finding.root === root && finding.status === "open" && finding.validation !== "rejected");
@@ -87,7 +87,7 @@ export function ProjectsPage({
               </thead>
               <tbody>
                 {filtered.map((project) => {
-                  const href = routeHash("scans", project.latest.id);
+                  const href = projectHash(slugs.get(project.root) ?? "");
                   const counts = project.open.filter((item) => item.count);
                   return (
                     <tr

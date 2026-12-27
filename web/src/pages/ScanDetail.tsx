@@ -11,13 +11,14 @@ import {
   Square,
   CircleAlert,
 } from "../components/nucleo-icons";
-import { ProviderIcon } from "../components/provider-icons";
+import { ProviderIcon, useProviderName } from "../components/provider-icons";
 import { ScanActivity, ScanProgress } from "../components/ScanProgress";
 import { CopyForAgent } from "../components/CopyForAgent";
-import { openNewScan } from "./NewScanPage";
+import { openScanAgain, unavailableTogetherModel } from "./NewScanPage";
 import { findingsMarkdown } from "../agent-markdown";
 import { FindingsInbox } from "../components/FindingsInbox";
 import { routeHash } from "../App";
+import { projectHash } from "../project-options";
 import { currentQuery, useUrlState } from "../url-state";
 import { request, ApiError } from "../api";
 import { dateTime, duration, ErrorBanner, relative, Status } from "../components/ui";
@@ -84,12 +85,26 @@ function useScanFindings(scan: Report) {
 /** A scan's estimated spend; small scans cost less than a cent. */
 const scanCost = (usd: number) => usd > 0 && usd < 0.01 ? "<$0.01" : `$${usd.toFixed(2)}`;
 
+function GuardrailBanner({ scan, hasFindings }: { scan: Report; hasFindings: boolean }) {
+  const providerName = useProviderName((scan.provider ?? "openai") as ProviderRef);
+  return (
+    <section className="scan-guardrail-banner" role="status" aria-label="Model guardrail">
+      <CircleAlert size={18} aria-hidden="true" />
+      <div>
+        <strong>Model guardrail prevented complete coverage</strong>
+        <p>{providerName}'s selected model declined part of the source review. OpenHack cannot override the model's guardrails. {hasFindings ? "This scan saved findings; check the Findings view for their status. " : "No findings were saved. "}Use another model or provider to review the remaining source.</p>
+        {scan.error && <small>{scan.error}</small>}
+      </div>
+    </section>
+  );
+}
+
 function Overview({ scan }: { scan: Report }) {
   const provider = (scan.provider ?? "openai") as ProviderRef;
   const tokens = scan.usage.input + scan.usage.output;
   return (
     <div className="detail-scroll scan-body">
-      {scan.error &&
+      {scan.error && scan.phase !== "Model guardrail stopped source review" &&
         (scan.paused ? (
           <p className="scan-note" role="status">{scan.error}</p>
         ) : scan.state === "cancelled" ? (
@@ -97,7 +112,7 @@ function Overview({ scan }: { scan: Report }) {
             {scan.error} Resume to finish validating and judging.
           </p>
         ) : (
-          <ErrorBanner message={scan.error} />
+          <ErrorBanner message={unavailableTogetherModel(scan) ? `Together AI could not serve ${scan.model} (HTTP 404). Check the endpoint or model in Settings, then resume this scan; you can also run it again with a different model.` : scan.error} />
         ))}
       <section className="card" aria-label="Scan details">
         <div className="detail-facts">
@@ -107,7 +122,7 @@ function Overview({ scan }: { scan: Report }) {
             </Tooltip>
           </Fact>
           <Fact label="Status">
-            <Status value={scan.paused ? "paused" : scan.state} />
+            <Status value={scan.paused ? "paused" : scan.state === "running" && scan.providerWait ? "waiting" : scan.state} />
           </Fact>
           <Fact label="Started">{dateTime(scan.startedAt)}</Fact>
           <Fact label="Duration">
@@ -151,6 +166,7 @@ export function ScanDetail({
   scan,
   number,
   findingId,
+  project,
   busy,
   error,
   onAction,
@@ -159,16 +175,20 @@ export function ScanDetail({
   scan: Report;
   number?: number;
   findingId?: string;
+  /** Set when the scan was opened from its project. */
+  project?: { slug: string; name: string };
   busy: boolean;
   error: string | null;
-  onAction: (action: "resume" | "cancel") => void;
+  onAction: (action: "resume" | "cancel" | "recheck") => void;
   onRefresh: () => Promise<void>;
 }) {
+  const hash = (key?: string) => project ? projectHash(project.slug, "scans", scan.id, key) : routeHash("scans", scan.id, key);
   const { records, reload, error: findingsError } = useScanFindings(scan);
   // While the scan runs, show only findings the judge has already ruled on;
   // a pending one can still be rejected. A resumed scan keeps its judged
   // findings in view while it re-checks the rest.
   const running = scan.state === "running";
+  const modelGuardrail = scan.state === "partial" && scan.phase === "Model guardrail stopped source review";
   const listed = (records ?? []).filter(
     (f) => f.validation !== "rejected" && !(running && f.validation === "pending"),
   );
@@ -187,7 +207,15 @@ export function ScanDetail({
       <header className="pagebar scan-bar">
         <div className="scan-bar-main">
           <nav className="breadcrumb" aria-label="Breadcrumb">
-            <a href="#/scans">Scans</a>
+            {project ? (
+              <>
+                <a href={routeHash("projects")}>Projects</a>
+                <ChevronRight size={10} aria-hidden="true" />
+                <a href={projectHash(project.slug, "scans")} className="truncate" title={project.name}>{project.name}</a>
+              </>
+            ) : (
+              <a href="#/scans">Scans</a>
+            )}
             <ChevronRight size={10} aria-hidden="true" />
             <span aria-current="page">
               Scan {number ? `#${number}` : scan.id.slice(0, 8)}
@@ -199,7 +227,7 @@ export function ScanDetail({
             </h1>
           </Tooltip>
           <span className="scan-bar-meta">
-            <Status value={scan.paused ? "paused" : scan.state} />
+            <Status value={scan.paused ? "paused" : scan.state === "running" && scan.providerWait ? "waiting" : scan.state} />
             <span className="fact-provider">
               <ProviderIcon provider={provider} size={12} />
               <code>{scan.model}</code>
@@ -233,7 +261,7 @@ export function ScanDetail({
             )
           )}
           {scan.state !== "running" && (
-            <Button className="button" disabled={busy} onClick={() => openNewScan({ path: scan.root, provider, model: scan.model, again: true })}>
+            <Button className="button" disabled={busy} onClick={() => openScanAgain(scan, project?.slug)}>
               <RefreshCw size={12} />
               Run again
             </Button>
@@ -282,6 +310,28 @@ export function ScanDetail({
         </button>
       </nav>
       <ErrorBanner message={error} />
+      {modelGuardrail && (
+        <div className="scan-guardrail-placement">
+          <GuardrailBanner scan={scan} hasFindings={scan.findings.length > 0} />
+        </div>
+      )}
+      {scan.state === "running" && scan.providerWait && (
+        <div className="scan-running-notice" role="status">
+          <CircleAlert size={14} aria-hidden="true" />
+          <span>
+            {scan.providerWait.reason === "payment_check"
+              ? "The provider returned HTTP 402. This may be a temporary in-flight budget limit; OpenHack is retrying."
+              : scan.providerWait.reason === "in_flight"
+                ? "The provider's in-flight budget is full. OpenHack reduced concurrency and is retrying."
+              : "The provider is rate-limiting this scan. OpenHack reduced concurrency and is retrying."}{" "}
+            Next retry: {dateTime(scan.providerWait.retryAt)} with {scan.providerWait.agents} {scan.providerWait.agents === 1 ? "agent" : "agents"}.
+          </span>
+          <Button className="button" disabled={busy} onClick={() => onAction("recheck")}>
+            <RefreshCw size={12} />
+            Recheck now
+          </Button>
+        </div>
+      )}
       {scan.paused && scan.state !== "running" && (
         <div className="scan-running-notice" role="status">
           <CircleAlert size={14} aria-hidden="true" />
@@ -321,8 +371,8 @@ export function ScanDetail({
           key={scan.id}
           findings={listed}
           selectedId={findingId}
-          hrefFor={(key) => `${routeHash("scans", scan.id, key)}${currentQuery()}`}
-          listHref={`${routeHash("scans", scan.id)}${currentQuery()}`}
+          hrefFor={(key) => `${hash(key)}${currentQuery()}`}
+          listHref={`${hash()}${currentQuery()}`}
           groupBy="severity"
           initialOpenClosed="all"
           searchPlaceholder="Find a finding in this scan…"

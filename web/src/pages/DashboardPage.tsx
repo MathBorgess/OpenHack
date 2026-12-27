@@ -14,15 +14,15 @@ import {
 } from "../components/ui";
 import "./dashboard.css";
 
-const SEVERITIES = ["critical", "high", "medium", "low"] as const;
+export const SEVERITIES = ["critical", "high", "medium", "low"] as const;
 type Sev = (typeof SEVERITIES)[number];
-const rank = (s: string) => {
+export const rank = (s: string) => {
   const i = SEVERITIES.indexOf(s as Sev);
   return i === -1 ? 4 : i;
 };
-const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+export const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
-function Column({
+export function Column({
   label,
   children,
 }: {
@@ -38,7 +38,7 @@ function Column({
 }
 
 /** Bordered dashboard card (company/app v2 dashboard parts): title, muted meta, "View all". */
-function Card({
+export function Card({
   title,
   meta,
   href,
