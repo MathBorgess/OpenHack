@@ -92,6 +92,13 @@ export const Play = (p: IconProps) => (
   </NucleoSvg>
 );
 
+/** OpenHack app: components/ui/nucleo-icons.tsx#IconPlayFill */
+export const PlayFill = (p: IconProps) => (
+  <NucleoSvg {...p} fill="currentColor" stroke="none">
+    <path d="M15.1,7.478L5.608,2.222c-.553-.306-1.206-.297-1.749,.023-.538,.317-.859,.877-.859,1.499V14.256c0,.622,.321,1.182,.859,1.499,.279,.164,.586,.247,.895,.247,.293,0,.586-.075,.854-.223l9.491-5.256c.556-.307,.901-.891,.901-1.522s-.345-1.215-.9-1.522Z" />
+  </NucleoSvg>
+);
+
 /** OpenHack app: components/ui/nucleo-icons.tsx#IconMediaStopFill */
 export const Square = (p: IconProps) => (
   <NucleoSvg {...p} stroke="none" fill="currentColor">
@@ -396,6 +403,21 @@ export const IconNavProjects = (p: IconProps) => (
   <NucleoSvg {...p}>
     <path d="M2.58,6.149L8.385,1.949c.367-.266,.864-.266,1.231,0l5.805,4.2c.579,.419,.579,1.282,0,1.701l-5.805,4.2c-.367,.266-.864,.266-1.231,0L2.58,7.851c-.579-.419-.579-1.282,0-1.701Z" />
     <path d="M15.746,10.533c.217,.439,.109,1.003-.326,1.317l-5.805,4.2c-.184,.133-.4,.199-.615,.199-.216,0-.432-.066-.615-.199L2.58,11.851c-.434-.314-.543-.878-.326-1.317" />
+  </NucleoSvg>
+);
+
+export const TriangleWarning = (p: IconProps) => (
+  <NucleoSvg {...p}>
+    <path d="M7.63796 3.48996L2.21295 12.89C1.60795 13.9399 2.36395 15.25 3.57495 15.25H14.425C15.636 15.25 16.392 13.9399 15.787 12.89L10.362 3.48996C9.75696 2.44996 8.24296 2.44996 7.63796 3.48996Z" />
+    <path d="M9 6.75V9.75" />
+    <path d="M9 13.5C8.448 13.5 8 13.05 8 12.5C8 11.95 8.448 11.5 9 11.5C9.552 11.5 10 11.9501 10 12.5C10 13.0499 9.552 13.5 9 13.5Z" fill="currentColor" stroke="none" />
+  </NucleoSvg>
+);
+
+/** One project without a known repository host. */
+export const IconProject = (p: IconProps) => (
+  <NucleoSvg {...p}>
+    <path d="M13.75,5.25c1.105,0,2,.895,2,2v5.5c0,1.105-.895,2-2,2H4.25c-1.105,0-2-.895-2-2V4.75c0-1.105,.895-2,2-2h1.825c.587,0,1.144,.258,1.524,.705l1.524,1.795h4.626Z" />
   </NucleoSvg>
 );
 

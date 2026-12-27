@@ -68,6 +68,7 @@ function fixtureWorkspace() {
     startScan: async input => { changes++; return { ...report, root: input.path, state: "running" }; },
     resumeScan: async () => { changes++; return { ...report, state: "running" }; },
     cancelScan: async () => { changes++; return { ...report, state: "cancelled" }; },
+    recheckScan: async () => { changes++; return { ...report, state: "running" }; },
     listChats: async () => [{ id: chat.id, title: chat.title, updatedAt: "", messageCount: 1, pending: false }],
     getChat: async id => { if (id !== chat.id) throw new Error(`Chat ${id} not found.`); return chat; },
     createChat: async input => { changes++; return { ...chat, title: input.message }; },

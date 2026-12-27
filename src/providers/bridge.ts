@@ -65,7 +65,7 @@ const requestSchema = z.object({
   tools: z.array(z.object({
     type: z.literal("function"),
     function: z.object({ name: z.string(), description: z.string().optional(), parameters: z.record(z.string(), z.unknown()).optional() }).passthrough(),
-  }).passthrough()).max(32).optional(),
+  }).passthrough()).max(128).optional(),
   tool_choice: z.unknown().optional(),
   response_format: z.unknown().optional(),
   stream: z.boolean().optional(),
