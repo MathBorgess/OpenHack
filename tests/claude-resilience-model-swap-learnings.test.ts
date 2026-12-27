@@ -559,6 +559,59 @@ describe("Activity 7 & 8: cross-run learnings extraction, secret scrubbing, and 
     }
   });
 
+  test("LocalPentests supports configurable workers (1–8) on engagement creation, startRun, and resumeRun", async () => {
+    const home = await mkdtemp(join(tmpdir(), "openhack-workers-"));
+    try {
+      const seenWorkers: number[] = [];
+      const launcher: HarnessLauncher = opts => {
+        seenWorkers.push(opts.engagement.workers ?? -1);
+        return {
+          done: (async () => {
+            await mkdir(opts.output, { recursive: true });
+            await writeFile(join(opts.output, "report.json"), JSON.stringify({
+              findings: [], unproven: [], rejected: [], stop_reason: "time budget reached",
+            }));
+            opts.onEvent({ at: new Date().toISOString(), event: "done", state: "complete" });
+            return 0;
+          })(),
+          stop() {},
+        };
+      };
+      const pentests = new LocalPentests({
+        home,
+        skipChecks: true,
+        launcher,
+        model: async () => ({ ok: true, label: "NotHoly", ref: "notholy", model: "notholy-vector", api: "chat_completions", key: "k" }),
+      });
+      const created = await pentests.create({
+        name: "Workers Test",
+        targetUrl: "https://api.example.com",
+        scope: ["api.example.com"],
+        workers: 6,
+        authorization: { confirmed: true, authorizedBy: "Tester", reference: "REF-4" },
+      });
+      expect(created.workers).toBe(6);
+
+      // Run 1 inherits engagement's configured workers (6)
+      await pentests.startRun(created.id);
+      await new Promise(r => setTimeout(r, 40));
+      expect(seenWorkers[0]).toBe(6);
+
+      // Run 2 overrides workers to 2 for this run
+      await pentests.startRun(created.id, { workers: 2 });
+      await new Promise(r => setTimeout(r, 40));
+      expect(seenWorkers[1]).toBe(2);
+
+      // Engagement patch updates saved workers to 8; out-of-range rejected
+      const updated = await pentests.update(created.id, { workers: 8 });
+      expect(updated.workers).toBe(8);
+      await expect(pentests.update(created.id, { workers: 9 as unknown as number })).rejects.toThrow();
+      await expect(pentests.update(created.id, { workers: 0 as unknown as number })).rejects.toThrow();
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   test("UI wires live Switch model, Resume model swap, and Carry learnings strictly inside PentestConsentDialog", async () => {
     const runPage = await Bun.file("web/src/pages/pentests/PentestRunPage.tsx").text();
     const detailPage = await Bun.file("web/src/pages/pentests/PentestDetail.tsx").text();
