@@ -13,6 +13,7 @@ import {
 import { openNewScan } from "./NewScanPage";
 import { ScansList, scanNumbers } from "../components/ScansList";
 import { ScanDetail } from "./ScanDetail";
+import { projectHash } from "../project-options";
 
 export function ScansPage({
   scans,
@@ -20,12 +21,15 @@ export function ScansPage({
   selectedId,
   findingId,
   refresh,
+  project,
 }: {
   scans: Report[];
   loading: boolean;
   selectedId?: string;
   findingId?: string;
   refresh: () => Promise<void>;
+  /** Set when this scan is opened inside a project: its detail links and breadcrumb stay in that project. */
+  project?: { slug: string; name: string };
 }) {
   const action = useRequestGate();
   const [error, setError] = useState<string | null>(null);
@@ -38,7 +42,7 @@ export function ScansPage({
   const selected = scans.find((scan) => scan.id === selectedId);
   const numbers = scanNumbers(scans);
   const showDetail = !loading && Boolean(selectedId && selected);
-  async function act(scanAction: "resume" | "cancel") {
+  async function act(scanAction: "resume" | "cancel" | "recheck") {
     if (!selected) return;
     const signal = action.begin();
     if (!signal) return;
@@ -108,11 +112,12 @@ export function ScansPage({
             number={numbers.get(selected.id)}
             findingId={findingId}
             onRefresh={refresh}
+            project={project}
           />
         ) : (
           <EmptyState title="Scan not found">
             This scan is no longer available.{" "}
-            <a href="#/scans">Return to scans.</a>
+            <a href={project ? projectHash(project.slug, "scans") : "#/scans"}>Return to scans.</a>
           </EmptyState>
         )
       ) : (
