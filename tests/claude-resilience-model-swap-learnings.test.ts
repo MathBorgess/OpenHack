@@ -559,7 +559,7 @@ describe("Activity 7 & 8: cross-run learnings extraction, secret scrubbing, and 
     }
   });
 
-  test("LocalPentests supports configurable workers (1–8) on engagement creation, startRun, and resumeRun", async () => {
+  test("LocalPentests supports configurable workers (1–16) on engagement creation, startRun, and resumeRun", async () => {
     const home = await mkdtemp(join(tmpdir(), "openhack-workers-"));
     try {
       const seenWorkers: number[] = [];
@@ -602,10 +602,10 @@ describe("Activity 7 & 8: cross-run learnings extraction, secret scrubbing, and 
       await new Promise(r => setTimeout(r, 40));
       expect(seenWorkers[1]).toBe(2);
 
-      // Engagement patch updates saved workers to 8; out-of-range rejected
-      const updated = await pentests.update(created.id, { workers: 8 });
-      expect(updated.workers).toBe(8);
-      await expect(pentests.update(created.id, { workers: 9 as unknown as number })).rejects.toThrow();
+      // Engagement patch updates saved workers to 16; out-of-range rejected
+      const updated = await pentests.update(created.id, { workers: 16 });
+      expect(updated.workers).toBe(16);
+      await expect(pentests.update(created.id, { workers: 17 as unknown as number })).rejects.toThrow();
       await expect(pentests.update(created.id, { workers: 0 as unknown as number })).rejects.toThrow();
     } finally {
       await rm(home, { recursive: true, force: true });
