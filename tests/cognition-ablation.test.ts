@@ -148,6 +148,27 @@ describe("ARTEX-FULL dashboard ablation", () => {
     expect(graph.edges).toContainEqual({ source: "hypothesis:admin-bypass", target: "credential:jwt-admin", kind: "derived_from" });
   });
 
+  test("rate_policy graph nodes replay with per-origin rps and throttled state", () => {
+    const events = [
+      { at: "t0", event: "graph", op: "node", id: "goal:target", kind: "goal", label: "https://api.example.com", data: {} },
+      {
+        at: "t1", event: "graph", op: "node", id: "rate_policy:https-api.example.com", kind: "rate_policy",
+        label: "https://api.example.com (10 req/s)",
+        data: { origin: "https://api.example.com", rps: 10, state: "normal", throttle_events: 0 },
+      },
+      {
+        at: "t2", event: "graph", op: "update", id: "rate_policy:https-api.example.com",
+        data: { rps: 5, state: "throttled", throttle_events: 1, last_status: 429 },
+      },
+    ];
+    const graph = graphFromEvents(events);
+    const node = graph.nodes.get("rate_policy:https-api.example.com");
+    expect(node?.kind).toBe("rate_policy");
+    expect(node?.data.rps).toBe(5);
+    expect(node?.data.state).toBe("throttled");
+    expect(node?.data.throttle_events).toBe(1);
+  });
+
   test("ScopeSentry host/service/route nodes preserve scopesentry provenance and keep only routes in unexplored surface", () => {
     const events = [
       { at: "t0", event: "graph", op: "node", id: "goal:target", kind: "goal", label: "https://app.example.com", data: {} },
