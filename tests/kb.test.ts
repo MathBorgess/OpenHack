@@ -1,0 +1,445 @@
+import { afterEach, expect, test } from "bun:test";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import {
+  kbStats,
+  openKb,
+  searchKb,
+  seedBundledKb,
+  stageAndPromote,
+  syncKb,
+  validateKbEntry,
+} from "../src/core/kb";
+import { LocalPentests } from "../src/harnesses/pentest/pentests";
+import type { HarnessLauncher } from "../src/harnesses/pentest/runner";
+import { businessInvariants } from "../web/src/pages/pentests/cognition";
+
+const KNOWLEDGE_DATA_DIR = resolve(
+  import.meta.dir,
+  "../src/harnesses/pentest/engine/src/ph4/assets/artex/knowledge/data",
+);
+
+const roots: string[] = [];
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+});
+
+async function runCli(args: string[], home?: string) {
+  const cwd = home ?? (await mkdtemp(join(tmpdir(), "openhack-kb-cli-")));
+  if (!home) roots.push(cwd);
+  const child = Bun.spawn([Bun.which("bun")!, resolve(import.meta.dir, "../src/cli/index.ts"), ...args], {
+    cwd,
+    env: { ...process.env, OPENHACK_HOME: cwd, OPENHACK_KB_PATH: "" },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  return {
+    code: await child.exited,
+    out: await new Response(child.stdout).text(),
+    err: await new Response(child.stderr).text(),
+    home: cwd,
+  };
+}
+
+test("KB hygiene gate rejects secret leaks, malformed records, and unknown sources", () => {
+  const secretLeak = validateKbEntry({
+    source: "osv",
+    external_id: "GHSA-leak-1",
+    title: "Advisory with leaked key",
+    summary: "Contains " + "AKIA" + "IOSFODNN7EXAMPLE in payload",
+  });
+  expect(secretLeak.entry).toBeNull();
+  expect(secretLeak.reason).toBe("forbidden_secret_pattern");
+
+  const privKeyLeak = validateKbEntry({
+    source: "ghsa",
+    external_id: "GHSA-leak-2",
+    title: "Private key leak",
+    body: "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA",
+  });
+  expect(privKeyLeak.entry).toBeNull();
+  expect(privKeyLeak.reason).toBe("forbidden_secret_pattern");
+
+  const badSource = validateKbEntry({
+    source: "untrusted_feed",
+    external_id: "X-1",
+    title: "Untrusted",
+  });
+  expect(badSource.entry).toBeNull();
+  expect(badSource.reason).toContain("unknown_source");
+
+  const missingTitle = validateKbEntry({ source: "cwe", external_id: "CWE-999" });
+  expect(missingTitle.entry).toBeNull();
+  expect(missingTitle.reason).toBe("missing_id_or_title");
+
+  const clean = validateKbEntry({
+    source: "cisa_kev",
+    external_id: "CVE-2025-99999",
+    cve_ids: "CVE-2025-99999",
+    cwe_ids: ["CWE-287"],
+    title: "CVE-2025-99999: Auth bypass in Demo Gateway",
+    summary: "Improper token audience verification allows unauthorized session issuance.",
+    kev: true,
+    cvss: 9.8,
+  });
+  expect(clean.entry).not.toBeNull();
+  expect(clean.entry!.id).toBe("cisa_kev:CVE-2025-99999");
+  expect(clean.entry!.kev).toBe(1);
+  expect(clean.entry!.cvss).toBe(9.8);
+});
+
+test("bundled KB seeding, atomic staging promotion, dedup, and FTS5 BM25 search", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "openhack-kb-unit-"));
+  roots.push(dir);
+  const dbPath = join(dir, "kb.db");
+
+  const db = openKb(dbPath);
+  const seeded = seedBundledKb(db, KNOWLEDGE_DATA_DIR);
+  expect(seeded.some((r) => r.source === "cwe" && r.accepted > 100)).toBe(true);
+  expect(seeded.some((r) => r.source === "wstg" && r.accepted > 50)).toBe(true);
+  expect(seeded.some((r) => r.source === "attack" && r.accepted > 100)).toBe(true);
+  expect(seeded.some((r) => r.source === "business_logic" && r.accepted >= 10)).toBe(true);
+
+  // Re-promoting identical entries must ignore unchanged hashes and leave kb_staging empty
+  const res1 = stageAndPromote(db, "osv", [
+    {
+      source: "osv",
+      external_id: "GHSA-test-0001",
+      cve_ids: ["CVE-2026-10001"],
+      title: "npm/next GHSA-test-0001: Middleware authorization bypass",
+      summary: "Crafted internal routing header bypasses middleware authorization checks.",
+      package_name: "next",
+      ecosystem: "npm",
+      severity: "critical",
+      cvss: 9.1,
+    },
+    {
+      source: "osv",
+      external_id: "GHSA-bad-secret",
+      title: "Should be ignored by hygiene gate",
+      summary: "Contains " + "sk_" + "live_" + "1234567890abcdef1234567890",
+    },
+  ]);
+  expect(res1.status).toBe("watch_ok");
+  expect(res1.accepted).toBe(1);
+  expect(res1.ignored).toBe(1);
+
+  const res2 = stageAndPromote(db, "osv", [
+    {
+      source: "osv",
+      external_id: "GHSA-test-0001",
+      cve_ids: ["CVE-2026-10001"],
+      title: "npm/next GHSA-test-0001: Middleware authorization bypass",
+      summary: "Crafted internal routing header bypasses middleware authorization checks.",
+      package_name: "next",
+      ecosystem: "npm",
+      severity: "critical",
+      cvss: 9.1,
+    },
+  ]);
+  expect(res2.accepted).toBe(0);
+  expect(res2.ignored).toBe(1);
+  db.close();
+
+  const stats = kbStats(dbPath);
+  expect(stats.exists).toBe(true);
+  expect(stats.stagingPending).toBe(0);
+  expect(stats.totalEntries).toBeGreaterThan(1500);
+  expect(stats.bySource.osv).toBe(1);
+  expect(stats.cveCount).toBeGreaterThanOrEqual(1);
+
+  // FTS5 search with domain and source filters
+  const blHits = searchKb(dbPath, "concurrent playback screens", { domain: "streaming_media", source: "business_logic" });
+  expect(blHits.length).toBeGreaterThanOrEqual(1);
+  expect(blHits[0]!.id).toBe("streaming-concurrent-screens");
+
+  const osvHits = searchKb(dbPath, "middleware authorization bypass next", { source: "osv" });
+  expect(osvHits.length).toBe(1);
+  expect(osvHits[0]!.cve).toBe("CVE-2026-10001");
+});
+
+test("syncKb orchestrates mocked CISA KEV, GHSA, OSV, and NotHoly CKE MCP feeds without real network", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "openhack-kb-sync-"));
+  roots.push(dir);
+  const dbPath = join(dir, "kb.db");
+
+  const requestedUrls: string[] = [];
+  const notholyPrompts: string[] = [];
+
+  const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    requestedUrls.push(url);
+    if (url.includes("known_exploited_vulnerabilities.json")) {
+      return new Response(
+        JSON.stringify({
+          vulnerabilities: [
+            {
+              cveID: "CVE-2025-55555",
+              vendorProject: "ExampleVendor",
+              product: "EdgeGateway",
+              vulnerabilityName: "EdgeGateway Authentication Bypass",
+              shortDescription: "Allows unauthenticated access to management endpoints.",
+              requiredAction: "Apply vendor update.",
+              cwes: ["CWE-287"],
+              dateAdded: "2025-05-01",
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url.includes("api.github.com/advisories")) {
+      // Simulate transient upstream failure: must log fetch_error without breaking other sources
+      return new Response("upstream unavailable", { status: 503 });
+    }
+    if (url.includes("api.osv.dev/v1/querybatch")) {
+      return new Response(
+        JSON.stringify({
+          results: [
+            {
+              vulns: [
+                {
+                  id: "GHSA-osv-9999",
+                  aliases: ["CVE-2026-22222"],
+                  summary: "Server-side request forgery in HTTP client redirect handling",
+                  modified: "2026-02-01T00:00:00Z",
+                },
+              ],
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url.includes("api.notholy.com/mcp")) {
+      const rpc = JSON.parse(String(init?.body ?? "{}")) as {
+        id: number;
+        method: string;
+        params?: { name?: string; arguments?: { query?: string } };
+      };
+      if (rpc.method === "initialize") {
+        return new Response(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { protocolVersion: "2025-03-26" } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json", "mcp-session-id": "sess-mock-1" },
+        });
+      }
+      if (rpc.method === "tools/list") {
+        return new Response(
+          JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { tools: [{ name: "cke_search" }] } }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (rpc.method === "tools/call") {
+        const q = String(rpc.params?.arguments?.query ?? "");
+        notholyPrompts.push(q);
+        // Respond via SSE data frame to exercise Streamable HTTP SSE parsing
+        const payload = JSON.stringify({
+          jsonrpc: "2.0",
+          id: rpc.id,
+          result: {
+            content: [
+              {
+                text: JSON.stringify({
+                  results: [
+                    {
+                      id: "CKE-BL-001",
+                      title: "Concurrent entitlement enforcement pattern",
+                      summary: "Check server-side lock semantics for concurrent playback and tier entitlements.",
+                      cwe: "CWE-840",
+                      severity: "high",
+                    },
+                  ],
+                }),
+              },
+            ],
+          },
+        });
+        return new Response(`event: message\ndata: ${payload}\n\n`, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      }
+    }
+    return new Response("not found", { status: 404 });
+  }) as typeof fetch;
+
+  const results = await syncKb(dbPath, {
+    knowledgeDataDir: KNOWLEDGE_DATA_DIR,
+    sources: ["bundled", "cisa_kev", "ghsa", "osv", "notholy_cke"],
+    notholyApiKey: "nh_test_mock_key",
+    topics: ["concurrent session limit subscription entitlement verification"],
+    fetchImpl: fakeFetch,
+  });
+
+  expect(results.find((r) => r.source === "cisa_kev")?.accepted).toBe(1);
+  expect(results.find((r) => r.source === "ghsa")?.status).toBe("fetch_error");
+  expect(results.find((r) => r.source === "osv")?.accepted).toBe(1);
+  expect(results.find((r) => r.source === "notholy_cke")?.accepted).toBe(1);
+  expect(notholyPrompts).toEqual(["concurrent session limit subscription entitlement verification"]);
+  expect(requestedUrls.some((u) => u.includes("api.notholy.com/mcp"))).toBe(true);
+
+  const stats = kbStats(dbPath);
+  expect(stats.kevCount).toBe(1);
+  expect(stats.bySource.notholy_cke).toBe(1);
+  expect(stats.stagingPending).toBe(0);
+
+  const kevHits = searchKb(dbPath, "EdgeGateway Authentication Bypass");
+  expect(kevHits.some((h) => h.id === "CVE-2025-55555" && h.kev === true)).toBe(true);
+
+  // When notholyApiKey is missing, notholy_cke is cleanly skipped without network call
+  const skipped = await syncKb(dbPath, {
+    knowledgeDataDir: KNOWLEDGE_DATA_DIR,
+    sources: ["notholy_cke"],
+    fetchImpl: fakeFetch,
+  });
+  expect(skipped[0]?.status).toBe("skipped");
+});
+
+test("CLI openhack kb status, sync --sources bundled, and search work offline", async () => {
+  const before = await runCli(["kb", "status", "--json"]);
+  expect(before.code).toBe(0);
+  expect(before.err).toBe("");
+  expect(JSON.parse(before.out).exists).toBe(false);
+
+  const synced = await runCli(["kb", "sync", "--sources", "bundled", "--json"], before.home);
+  expect(synced.code).toBe(0);
+  expect(synced.err).toBe("");
+  const syncJson = JSON.parse(synced.out);
+  expect(syncJson.stats.exists).toBe(true);
+  expect(syncJson.stats.totalEntries).toBeGreaterThan(1500);
+
+  const searched = await runCli(
+    ["kb", "search", "private conversation", "--domain", "dating_social", "--json"],
+    before.home,
+  );
+  expect(searched.code).toBe(0);
+  const hits = JSON.parse(searched.out);
+  expect(hits.length).toBeGreaterThanOrEqual(1);
+  expect(hits[0].domain).toBe("dating_social");
+
+  const invalid = await runCli(["kb", "search"], before.home);
+  expect(invalid.code).toBe(1);
+  expect(invalid.err).toContain("Usage: openhack kb search");
+}, 30_000);
+
+test("Pilar 1: businessInvariants parser and LocalPentests.hitlCommand update_invariant consent gate", async () => {
+  const parsed = businessInvariants([
+    {
+      at: "2026-12-29T10:00:00Z",
+      event: "graph",
+      op: "node",
+      id: "capability:invariant:streaming-concurrent-screens",
+      kind: "capability",
+      label: "[Streaming & Digital Media] Concurrent playback / screen limit enforcement",
+      data: {
+        invariant: true,
+        domain: "streaming_media",
+        domain_label: "Streaming & Digital Media",
+        title: "Concurrent playback / screen limit enforcement",
+        verification_property: "Enforce max simultaneous active streams server-side.",
+        cwe: "CWE-840",
+        status: "candidate",
+        priority: 8,
+        related_routes: ["/v2/playback/session"],
+      },
+    },
+    {
+      at: "2026-12-29T10:01:00Z",
+      event: "invariant_updated",
+      invariant_id: "capability:invariant:streaming-concurrent-screens",
+      status: "approved",
+    },
+    {
+      at: "2026-12-29T10:02:00Z",
+      event: "graph",
+      op: "node",
+      id: "capability:invariant:streaming-token-reuse",
+      kind: "capability",
+      label: "Token reuse",
+      data: {
+        invariant: true,
+        domain: "streaming_media",
+        title: "Signed media URL scope",
+        verification_property: "Expire playback tokens after downgrade.",
+        cwe: "CWE-613",
+        status: "denied",
+        priority: 7,
+      },
+    },
+  ]);
+  expect(parsed.length).toBe(2);
+  expect(parsed[0]!.id).toBe("capability:invariant:streaming-concurrent-screens");
+  expect(parsed[0]!.status).toBe("approved");
+  expect(parsed[1]!.status).toBe("denied");
+
+  // LocalPentests.hitlCommand MUST reject unconsented update_invariant, pass kbPath to launcher, and stream consented commands
+  const home = await mkdtemp(join(tmpdir(), "openhack-hitl-inv-"));
+  roots.push(home);
+  const delivered: string[] = [];
+  let capturedKbPath: string | undefined;
+  let releaseRun!: () => void;
+  const launcher: HarnessLauncher = (opts) => {
+    capturedKbPath = opts.kbPath;
+    return {
+      done: new Promise<number>((resolveDone) => {
+        releaseRun = () => {
+          opts.onEvent({ at: new Date().toISOString(), event: "done", state: "cancelled" });
+          resolveDone(130);
+        };
+      }),
+      async writeHitl(text) {
+        delivered.push(text);
+      },
+      stop() {
+        releaseRun();
+      },
+    };
+  };
+  const pentests = new LocalPentests({
+    home,
+    skipChecks: true,
+    launcher,
+    model: async () => ({ ok: true, label: "Mock", api: "responses", model: "gpt-5-mini", key: "k" }),
+  });
+  const eng = await pentests.create({
+    name: "Streaming Test",
+    targetUrl: "https://stream.example.test",
+    scope: ["stream.example.test"],
+    authorization: { authorizedBy: "Researcher", reference: "AUTH-1", confirmed: true },
+  });
+  const run = await pentests.startRun(eng.id);
+  try {
+    expect(capturedKbPath).toBe(join(home, "kb.db"));
+    await expect(
+      pentests.hitlCommand(eng.id, run.id, {
+        action: "update_invariant",
+        op: "add",
+        domain: "streaming_media",
+        title: "Max 2 screens",
+        property: "Reject third simultaneous playback session.",
+        confirmed: false,
+      }),
+    ).rejects.toThrow(/consent/i);
+
+    const ok = await pentests.hitlCommand(eng.id, run.id, {
+      action: "update_invariant",
+      op: "add",
+      domain: "streaming_media",
+      title: "Max 2 screens",
+      property: "Reject third simultaneous playback session.",
+      cwe: "CWE-840",
+      confirmed: true,
+    });
+    expect(ok.ok).toBe(true);
+    expect(delivered.length).toBe(1);
+    const written = await readFile(join(home, "pentests", eng.id, "runs", run.id, "hitl-commands.jsonl"), "utf8");
+    const row = JSON.parse(written.trim());
+    expect(row.action).toBe("update_invariant");
+    expect(row.op).toBe("add");
+    expect(row.confirmed).toBe(true);
+    expect(row.verification_property).toContain("third simultaneous");
+  } finally {
+    releaseRun();
+  }
+});

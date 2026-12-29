@@ -1,0 +1,789 @@
+/**
+ * Host-side local SQLite + FTS5 Security Knowledge Base (`~/.openhack/kb.db`).
+ *
+ * Uses the exact same schema as `src/harnesses/pentest/engine/src/ph4/kb.py` so the
+ * pentest runner reads a read-only snapshot at `/in/kb.db` with zero network traffic
+ * during pentest execution.
+ *
+ * Sync runs ONLY on the host (`openhack kb sync`), passing every external record
+ * through `kb_staging` -> hygiene gate (`validateKbEntry`) -> atomic promotion into
+ * `kb_entries` + `kb_fts` + `kb_sync_log`.
+ */
+
+import { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+export type KbSource =
+  | "cwe"
+  | "wstg"
+  | "attack"
+  | "business_logic"
+  | "cisa_kev"
+  | "ghsa"
+  | "osv"
+  | "nvd"
+  | "google_vrp"
+  | "notholy_cke";
+
+export interface RawKbEntry {
+  source: KbSource | string;
+  kind?: string;
+  external_id?: string;
+  id?: string;
+  title?: string;
+  name?: string;
+  summary?: string;
+  description?: string;
+  body?: string;
+  cwe_ids?: string | string[];
+  cwe?: string | string[];
+  cve_ids?: string | string[];
+  cve?: string | string[];
+  ecosystem?: string;
+  package_name?: string;
+  affected_versions?: string;
+  domain?: string;
+  severity?: string;
+  cvss?: number | string | null;
+  kev?: boolean | number;
+  epss?: number | string | null;
+  references?: string[];
+  source_url?: string;
+  url?: string;
+  retrieved_at?: string;
+}
+
+export interface NormalizedKbEntry {
+  id: string;
+  source: string;
+  kind: string;
+  external_id: string;
+  title: string;
+  summary: string;
+  body: string;
+  cwe_ids: string;
+  cve_ids: string;
+  ecosystem: string;
+  package_name: string;
+  affected_versions: string;
+  domain: string;
+  severity: string;
+  cvss: number | null;
+  kev: number;
+  epss: number | null;
+  references_json: string;
+  source_url: string;
+  retrieved_at: string;
+  sha256: string;
+}
+
+export interface SyncSourceResult {
+  source: string;
+  status: "watch_ok" | "watch_ok_partial" | "skipped" | "fetch_error";
+  accepted: number;
+  rejected: number;
+  ignored: number;
+  sha256: string;
+  detail?: string;
+  scanned_at: string;
+}
+
+export interface KbSearchResult {
+  source: string;
+  id: string;
+  title: string;
+  description: string;
+  cwe?: string;
+  cve?: string;
+  domain?: string;
+  package?: string;
+  affected_versions?: string;
+  severity?: string;
+  cvss?: number;
+  kev?: boolean;
+  url?: string;
+}
+
+const ALLOWED_SOURCES = new Set<string>([
+  "cwe", "wstg", "attack", "business_logic",
+  "cisa_kev", "osv", "ghsa", "nvd", "google_vrp", "notholy_cke",
+]);
+
+const FORBIDDEN_SECRET_RE =
+  /(?:AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|sk_live_[A-Za-z0-9]{16,}|xox[baprs]-[A-Za-z0-9-]{10,})/;
+
+const SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS kb_entries (
+    id TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    cwe_ids TEXT NOT NULL DEFAULT '',
+    cve_ids TEXT NOT NULL DEFAULT '',
+    ecosystem TEXT NOT NULL DEFAULT '',
+    package_name TEXT NOT NULL DEFAULT '',
+    affected_versions TEXT NOT NULL DEFAULT '',
+    domain TEXT NOT NULL DEFAULT '',
+    severity TEXT NOT NULL DEFAULT '',
+    cvss REAL DEFAULT NULL,
+    kev INTEGER NOT NULL DEFAULT 0,
+    epss REAL DEFAULT NULL,
+    references_json TEXT NOT NULL DEFAULT '[]',
+    source_url TEXT NOT NULL DEFAULT '',
+    retrieved_at TEXT NOT NULL DEFAULT '',
+    sha256 TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_kb_source ON kb_entries(source);
+CREATE INDEX IF NOT EXISTS idx_kb_domain ON kb_entries(domain);
+CREATE INDEX IF NOT EXISTS idx_kb_cwe ON kb_entries(cwe_ids);
+CREATE INDEX IF NOT EXISTS idx_kb_cve ON kb_entries(cve_ids);
+CREATE INDEX IF NOT EXISTS idx_kb_pkg ON kb_entries(package_name);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS kb_fts USING fts5(
+    entry_id UNINDEXED,
+    source,
+    external_id,
+    title,
+    summary,
+    body,
+    cwe_ids,
+    cve_ids,
+    package_name,
+    domain,
+    tokenize='porter unicode61'
+);
+
+CREATE TABLE IF NOT EXISTS kb_staging (
+    id TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    staged_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS kb_sync_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source TEXT NOT NULL,
+    status TEXT NOT NULL,
+    accepted INTEGER NOT NULL DEFAULT 0,
+    rejected INTEGER NOT NULL DEFAULT 0,
+    ignored INTEGER NOT NULL DEFAULT 0,
+    sha256 TEXT NOT NULL DEFAULT '',
+    detail TEXT NOT NULL DEFAULT '',
+    scanned_at TEXT NOT NULL
+);
+`;
+
+const BUNDLED_BUSINESS_LOGIC: RawKbEntry[] = [
+  {
+    source: "business_logic", kind: "invariant", external_id: "streaming-concurrent-screens",
+    domain: "streaming_media", cwe_ids: "CWE-840", severity: "high",
+    title: "[Streaming & Digital Media] Concurrent playback / screen limit enforcement",
+    summary: "Verify that server-side playback session registration enforces the subscription's maximum simultaneous streams/devices across parallel requests or multiple device IDs.",
+    body: "Vertical: streaming_media. Signals: stream, playback, manifest, hls, dash, drm, concurrent, screens, subscription, entitlement.",
+  },
+  {
+    source: "business_logic", kind: "invariant", external_id: "streaming-entitlement-gate",
+    domain: "streaming_media", cwe_ids: "CWE-863", severity: "high",
+    title: "[Streaming & Digital Media] Subscription tier & entitlement validation on media manifests",
+    summary: "Verify that media manifest, playback URL, and DRM license endpoints enforce active subscription tier server-side rather than trusting client flags or stale tokens.",
+    body: "Vertical: streaming_media. Signals: subscription, plan, drm, license, manifest, m3u8, mpd, entitlement.",
+  },
+  {
+    source: "business_logic", kind: "invariant", external_id: "social-private-conversation-isolation",
+    domain: "dating_social", cwe_ids: "CWE-639", severity: "critical",
+    title: "[Social & Relationship Platforms] Private conversation & message isolation across users (BOLA)",
+    summary: "Verify that conversation, message history, attachment, and read-receipt endpoints strictly restrict read/write access to active participants.",
+    body: "Vertical: dating_social. Signals: matches, conversations, messages, chat, dm, inbox, profile, private.",
+  },
+  {
+    source: "business_logic", kind: "invariant", external_id: "social-mutual-match-prerequisite",
+    domain: "dating_social", cwe_ids: "CWE-840", severity: "high",
+    title: "[Social & Relationship Platforms] Mutual-match state prerequisite before messaging or private media",
+    summary: "Verify that creating conversations, sending messages, or reading private profile media enforces server-side mutual-match state.",
+    body: "Vertical: dating_social. Signals: match, matching, swipe, like, conversation, message, photo.",
+  },
+  {
+    source: "business_logic", kind: "invariant", external_id: "social-block-unmatch-revocation",
+    domain: "dating_social", cwe_ids: "CWE-863", severity: "high",
+    title: "[Social & Relationship Platforms] Blocked / unmatched user access revocation",
+    summary: "Verify that blocking or unmatching revokes server-side access across cached IDs, thread URLs, WebSockets, and profile lookups.",
+    body: "Vertical: dating_social. Signals: block, unmatch, report, match, conversation, profile.",
+  },
+  {
+    source: "business_logic", kind: "invariant", external_id: "social-location-pii-minimization",
+    domain: "dating_social", cwe_ids: "CWE-359", severity: "high",
+    title: "[Social & Relationship Platforms] Non-public user PII & geolocation precision minimization",
+    summary: "Verify that recommendation, match, and profile endpoints do not expose hidden email, phone, or exact geolocation coordinates of third-party users.",
+    body: "Vertical: dating_social. Signals: location, distance, passport, geo, email, phone, profile, recs.",
+  },
+  {
+    source: "business_logic", kind: "invariant", external_id: "fintech-concurrent-double-spend",
+    domain: "fintech_payments", cwe_ids: "CWE-362", severity: "critical",
+    title: "[Fintech, Wallets & Payments] Idempotency & concurrency control on balance/transfer mutations",
+    summary: "Verify that concurrent transfer, withdrawal, or credit-redemption requests enforce atomic locking and idempotency keys.",
+    body: "Vertical: fintech_payments. Signals: payment, wallet, balance, transfer, withdraw, payout, refund, ledger.",
+  },
+  {
+    source: "business_logic", kind: "invariant", external_id: "ecom-coupon-replay-stacking",
+    domain: "ecommerce_marketplace", cwe_ids: "CWE-362", severity: "high",
+    title: "[E-Commerce & Marketplaces] Single-use coupon / promo redemption concurrency & stacking",
+    summary: "Verify that promo codes, vouchers, and loyalty credits enforce single-use atomicity under concurrent requests and cannot be stacked beyond policy.",
+    body: "Vertical: ecommerce_marketplace. Signals: cart, checkout, order, coupon, promo, voucher, discount, loyalty.",
+  },
+  {
+    source: "business_logic", kind: "invariant", external_id: "saas-tenant-isolation",
+    domain: "saas_multitenant", cwe_ids: "CWE-639", severity: "critical",
+    title: "[Multi-Tenant SaaS & Workspaces] Cross-tenant organization & workspace isolation",
+    summary: "Verify that every read, write, search, webhook, and bulk-export endpoint enforces tenant/organization membership server-side.",
+    body: "Vertical: saas_multitenant. Signals: org, tenant, workspace, team, project, member, invite, role, rbac, export.",
+  },
+  {
+    source: "business_logic", kind: "invariant", external_id: "auth-mfa-step-skipping",
+    domain: "auth_identity", cwe_ids: "CWE-288", severity: "critical",
+    title: "[Authentication, SSO & Account Recovery] Multi-step authentication & MFA completion enforcement",
+    summary: "Verify that pre-MFA tokens cannot invoke authenticated API endpoints or modify account email/phone by skipping verification steps.",
+    body: "Vertical: auth_identity. Signals: login, mfa, 2fa, otp, recovery, session, token, oauth, oidc, self-service.",
+  },
+];
+
+const DEFAULT_OSV_PACKAGES: readonly { ecosystem: string; name: string }[] = [
+  { ecosystem: "npm", name: "next" },
+  { ecosystem: "npm", name: "express" },
+  { ecosystem: "npm", name: "jsonwebtoken" },
+  { ecosystem: "npm", name: "axios" },
+  { ecosystem: "npm", name: "graphql" },
+  { ecosystem: "PyPI", name: "django" },
+  { ecosystem: "PyPI", name: "fastapi" },
+  { ecosystem: "PyPI", name: "flask" },
+  { ecosystem: "PyPI", name: "requests" },
+  { ecosystem: "Go", name: "github.com/gin-gonic/gin" },
+  { ecosystem: "Go", name: "golang.org/x/crypto" },
+  { ecosystem: "Maven", name: "org.springframework:spring-web" },
+];
+
+export const DEFAULT_NOTHOLY_KB_TOPICS: readonly string[] = [
+  "OWASP business logic authorization BOLA BFLA verification",
+  "concurrent session limit subscription entitlement verification",
+  "OAuth OIDC JWT claim validation misconfigurations",
+  "recent critical web framework CVEs Next.js Spring Django Express",
+];
+
+function utcNow(): string {
+  return new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+export function defaultKbPath(homeDir: string): string {
+  const override = process.env.OPENHACK_KB_PATH?.trim();
+  return override || join(homeDir, "kb.db");
+}
+
+export function openKb(dbPath: string, options: { readonly?: boolean } = {}): Database {
+  const readonly = Boolean(options.readonly);
+  if (!readonly) mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
+  const db = new Database(dbPath, readonly ? { readonly: true } : { create: true });
+  if (!readonly) db.exec(SCHEMA_SQL);
+  return db;
+}
+
+export function validateKbEntry(raw: RawKbEntry): { entry: NormalizedKbEntry | null; reason: string } {
+  if (!raw || typeof raw !== "object") return { entry: null, reason: "not_an_object" };
+  const source = String(raw.source ?? "").trim().toLowerCase();
+  if (!ALLOWED_SOURCES.has(source)) return { entry: null, reason: `unknown_source:${source}` };
+  const external_id = String(raw.external_id ?? raw.id ?? "").trim().slice(0, 120);
+  const title = String(raw.title ?? raw.name ?? "").trim().slice(0, 240);
+  const summary = String(raw.summary ?? raw.description ?? "").trim().slice(0, 1200);
+  const body = String(raw.body ?? "").trim().slice(0, 4000);
+  if (!external_id || !title) return { entry: null, reason: "missing_id_or_title" };
+  if (FORBIDDEN_SECRET_RE.test(`${title}\n${summary}\n${body}`)) {
+    return { entry: null, reason: "forbidden_secret_pattern" };
+  }
+  const joinIds = (v: string | string[] | undefined): string =>
+    (Array.isArray(v) ? v.map(x => String(x).trim().toUpperCase()).filter(Boolean).join(",") : String(v ?? "").trim().toUpperCase()).slice(0, 160);
+  const cwe_ids = joinIds(raw.cwe_ids ?? raw.cwe);
+  const cve_ids = joinIds(raw.cve_ids ?? raw.cve);
+  const refs = Array.isArray(raw.references)
+    ? raw.references.map(r => String(r).trim().slice(0, 300)).filter(Boolean).slice(0, 8)
+    : [];
+  const cvssNum = raw.cvss !== null && raw.cvss !== undefined && raw.cvss !== "" ? Number(raw.cvss) : Number.NaN;
+  const epssNum = raw.epss !== null && raw.epss !== undefined && raw.epss !== "" ? Number(raw.epss) : Number.NaN;
+  const base = {
+    id: `${source}:${external_id}`,
+    source,
+    kind: String(raw.kind ?? source).slice(0, 40),
+    external_id,
+    title,
+    summary: summary || title,
+    body,
+    cwe_ids,
+    cve_ids,
+    ecosystem: String(raw.ecosystem ?? "").trim().slice(0, 40),
+    package_name: String(raw.package_name ?? "").trim().slice(0, 120),
+    affected_versions: String(raw.affected_versions ?? "").trim().slice(0, 240),
+    domain: String(raw.domain ?? "").trim().toLowerCase().slice(0, 60),
+    severity: String(raw.severity ?? "").trim().toLowerCase().slice(0, 24),
+    cvss: Number.isFinite(cvssNum) ? Math.round(cvssNum * 10) / 10 : null,
+    kev: raw.kev ? 1 : 0,
+    epss: Number.isFinite(epssNum) ? Math.round(epssNum * 10000) / 10000 : null,
+    references_json: JSON.stringify(refs),
+    source_url: String(raw.source_url ?? raw.url ?? "").trim().slice(0, 300),
+    retrieved_at: String(raw.retrieved_at ?? utcNow()).slice(0, 40),
+  };
+  const sha256 = createHash("sha256")
+    .update(JSON.stringify({ ...base, retrieved_at: "" }))
+    .digest("hex")
+    .slice(0, 32);
+  return { entry: { ...base, sha256 }, reason: "" };
+}
+
+export function stageAndPromote(db: Database, source: string, rawEntries: RawKbEntry[]): SyncSourceResult {
+  db.exec(SCHEMA_SQL);
+  const now = utcNow();
+  let accepted = 0;
+  let rejected = 0;
+  let ignored = 0;
+  const reasons: Record<string, number> = {};
+  const batchHash = createHash("sha256");
+  const staged: NormalizedKbEntry[] = [];
+  const seen = new Set<string>();
+
+  for (const raw of rawEntries) {
+    const { entry, reason } = validateKbEntry({ ...raw, source: raw.source || source });
+    if (!entry) {
+      if (reason.startsWith("forbidden_")) ignored++;
+      else rejected++;
+      reasons[reason] = (reasons[reason] ?? 0) + 1;
+      continue;
+    }
+    if (seen.has(entry.id)) {
+      ignored++;
+      continue;
+    }
+    seen.add(entry.id);
+    staged.push(entry);
+    batchHash.update(entry.sha256);
+  }
+
+  const insertStage = db.prepare(
+    "INSERT OR REPLACE INTO kb_staging (id, source, payload_json, sha256, staged_at) VALUES (?, ?, ?, ?, ?)",
+  );
+  const selectPrev = db.prepare("SELECT sha256 FROM kb_entries WHERE id = ?");
+  const upsertEntry = db.prepare(
+    `INSERT OR REPLACE INTO kb_entries (
+      id, source, kind, external_id, title, summary, body,
+      cwe_ids, cve_ids, ecosystem, package_name, affected_versions,
+      domain, severity, cvss, kev, epss, references_json,
+      source_url, retrieved_at, sha256
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  const deleteFts = db.prepare("DELETE FROM kb_fts WHERE entry_id = ?");
+  const insertFts = db.prepare(
+    `INSERT INTO kb_fts (
+      entry_id, source, external_id, title, summary, body,
+      cwe_ids, cve_ids, package_name, domain
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  const clearStage = db.prepare("DELETE FROM kb_staging WHERE source = ?");
+  const logSync = db.prepare(
+    `INSERT INTO kb_sync_log (source, status, accepted, rejected, ignored, sha256, detail, scanned_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+
+  const digest = batchHash.digest("hex").slice(0, 12);
+  const status: SyncSourceResult["status"] = rejected === 0 ? "watch_ok" : "watch_ok_partial";
+
+  const tx = db.transaction(() => {
+    for (const item of staged) {
+      insertStage.run(item.id, item.source, JSON.stringify(item), item.sha256, now);
+    }
+    for (const item of staged) {
+      const prev = selectPrev.get(item.id) as { sha256: string } | null;
+      if (prev && prev.sha256 === item.sha256) {
+        ignored++;
+        continue;
+      }
+      upsertEntry.run(
+        item.id, item.source, item.kind, item.external_id, item.title, item.summary, item.body,
+        item.cwe_ids, item.cve_ids, item.ecosystem, item.package_name, item.affected_versions,
+        item.domain, item.severity, item.cvss, item.kev, item.epss, item.references_json,
+        item.source_url, item.retrieved_at, item.sha256,
+      );
+      deleteFts.run(item.id);
+      insertFts.run(
+        item.id, item.source, item.external_id, item.title, item.summary, item.body,
+        item.cwe_ids, item.cve_ids, item.package_name, item.domain,
+      );
+      accepted++;
+    }
+    clearStage.run(source);
+    logSync.run(source, status, accepted, rejected, ignored, digest, JSON.stringify(reasons), now);
+  });
+  tx();
+
+  return { source, status, accepted, rejected, ignored, sha256: digest, detail: Object.keys(reasons).length ? JSON.stringify(reasons) : undefined, scanned_at: now };
+}
+
+export function seedBundledKb(db: Database, knowledgeDataDir: string): SyncSourceResult[] {
+  const results: SyncSourceResult[] = [];
+  for (const src of ["cwe", "wstg", "attack"] as const) {
+    const filePath = join(knowledgeDataDir, `${src}.json`);
+    if (!existsSync(filePath)) continue;
+    const payload = JSON.parse(readFileSync(filePath, "utf8")) as { retrieved_at?: string; entries?: Record<string, unknown>[] };
+    const entries: RawKbEntry[] = (payload.entries ?? []).map((e) => ({
+      source: src,
+      kind: src,
+      external_id: String(e.id ?? ""),
+      title: String(e.name ?? e.id ?? ""),
+      summary: String(e.description ?? "").slice(0, 1000),
+      body: Array.isArray(e.tactics)
+        ? e.tactics.map(String).join(" ")
+        : Array.isArray(e.category)
+          ? e.category.map(String).join(" ")
+          : String(e.category ?? e.section ?? ""),
+      cwe_ids: src === "cwe" ? String(e.id ?? "") : "",
+      source_url: String(e.url ?? ""),
+      retrieved_at: String(payload.retrieved_at ?? utcNow()),
+    }));
+    results.push(stageAndPromote(db, src, entries));
+  }
+  results.push(stageAndPromote(db, "business_logic", BUNDLED_BUSINESS_LOGIC));
+  return results;
+}
+
+export async function fetchCisaKevEntries(fetchImpl: typeof fetch = fetch, limit = 1500): Promise<RawKbEntry[]> {
+  const resp = await fetchImpl("https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json", {
+    headers: { "User-Agent": "OpenHack-KB-Sync/1.0" },
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!resp.ok) throw new Error(`CISA KEV HTTP ${resp.status}`);
+  const data = (await resp.json()) as { vulnerabilities?: Record<string, unknown>[] };
+  const vulns = (data.vulnerabilities ?? []).slice(0, limit);
+  return vulns.map((v) => ({
+    source: "cisa_kev",
+    kind: "cve",
+    external_id: String(v.cveID ?? ""),
+    cve_ids: String(v.cveID ?? ""),
+    cwe_ids: Array.isArray(v.cwes) ? v.cwes.map(String) : [],
+    title: `${String(v.cveID ?? "")}: ${String(v.vulnerabilityName ?? v.product ?? "")}`.slice(0, 240),
+    summary: String(v.shortDescription ?? "").slice(0, 1000),
+    body: `Vendor: ${String(v.vendorProject ?? "")} Product: ${String(v.product ?? "")}. Remediation: ${String(v.requiredAction ?? "")}`.slice(0, 1200),
+    package_name: String(v.product ?? "").slice(0, 120),
+    severity: "critical",
+    kev: true,
+    retrieved_at: String(v.dateAdded ?? utcNow()),
+    source_url: `https://nvd.nist.gov/vuln/detail/${encodeURIComponent(String(v.cveID ?? ""))}`,
+  }));
+}
+
+export async function fetchGhsaEntries(fetchImpl: typeof fetch = fetch, githubToken = "", perPage = 100): Promise<RawKbEntry[]> {
+  const headers: Record<string, string> = {
+    Accept: "application/vnd.github+json",
+    "User-Agent": "OpenHack-KB-Sync/1.0",
+  };
+  if (githubToken) headers.Authorization = `Bearer ${githubToken}`;
+  const resp = await fetchImpl(`https://api.github.com/advisories?type=reviewed&per_page=${Math.min(100, Math.max(10, perPage))}`, {
+    headers,
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!resp.ok) throw new Error(`GHSA HTTP ${resp.status}`);
+  const rows = (await resp.json()) as Record<string, unknown>[];
+  return (Array.isArray(rows) ? rows : []).map((r) => {
+    const vulns = Array.isArray(r.vulnerabilities) ? (r.vulnerabilities as Record<string, unknown>[]) : [];
+    const firstPkg = vulns[0]?.package as Record<string, unknown> | undefined;
+    const cwes = Array.isArray(r.cwes) ? (r.cwes as Record<string, unknown>[]).map(c => String(c.cwe_id ?? "")).filter(Boolean) : [];
+    const cvssObj = r.cvss as { score?: number } | undefined;
+    return {
+      source: "ghsa",
+      kind: "advisory",
+      external_id: String(r.ghsa_id ?? r.cve_id ?? ""),
+      cve_ids: String(r.cve_id ?? ""),
+      cwe_ids: cwes,
+      title: String(r.summary ?? r.ghsa_id ?? "").slice(0, 240),
+      summary: String(r.description ?? r.summary ?? "").slice(0, 1000),
+      ecosystem: String(firstPkg?.ecosystem ?? ""),
+      package_name: String(firstPkg?.name ?? ""),
+      affected_versions: String(vulns[0]?.vulnerable_version_range ?? ""),
+      severity: String(r.severity ?? "").toLowerCase(),
+      cvss: typeof cvssObj?.score === "number" ? cvssObj.score : null,
+      source_url: String(r.html_url ?? ""),
+      retrieved_at: String(r.updated_at ?? r.published_at ?? utcNow()),
+    };
+  });
+}
+
+export async function fetchOsvEntries(
+  fetchImpl: typeof fetch = fetch,
+  packages: readonly { ecosystem: string; name: string }[] = DEFAULT_OSV_PACKAGES,
+): Promise<RawKbEntry[]> {
+  const resp = await fetchImpl("https://api.osv.dev/v1/querybatch", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "User-Agent": "OpenHack-KB-Sync/1.0" },
+    body: JSON.stringify({ queries: packages.map(p => ({ package: { ecosystem: p.ecosystem, name: p.name } })) }),
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!resp.ok) throw new Error(`OSV HTTP ${resp.status}`);
+  const data = (await resp.json()) as { results?: { vulns?: Record<string, unknown>[] }[] };
+  const out: RawKbEntry[] = [];
+  const results = data.results ?? [];
+  for (let i = 0; i < results.length; i++) {
+    const pkg = packages[i];
+    if (!pkg) continue;
+    for (const v of (results[i]?.vulns ?? []).slice(0, 15)) {
+      const id = String(v.id ?? "");
+      if (!id) continue;
+      const aliases = Array.isArray(v.aliases) ? v.aliases.map(String) : [];
+      const cves = aliases.filter(a => a.toUpperCase().startsWith("CVE-"));
+      out.push({
+        source: "osv",
+        kind: "advisory",
+        external_id: id,
+        cve_ids: cves,
+        title: `${pkg.ecosystem}/${pkg.name} ${id}: ${String(v.summary ?? id)}`.slice(0, 240),
+        summary: String(v.summary ?? v.details ?? id).slice(0, 1000),
+        ecosystem: pkg.ecosystem,
+        package_name: pkg.name,
+        source_url: `https://osv.dev/vulnerability/${encodeURIComponent(id)}`,
+        retrieved_at: String(v.modified ?? utcNow()),
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * Optional host-side sync from NotHoly CKE 2.0 MCP (`https://api.notholy.com/mcp`).
+ * Sends ONLY generic defensive/taxonomy topics (NEVER target URLs, findings, cookies, or source code).
+ */
+export async function fetchNotHolyCkeEntries(
+  apiKey: string,
+  topics: readonly string[] = DEFAULT_NOTHOLY_KB_TOPICS,
+  fetchImpl: typeof fetch = fetch,
+  mcpUrl = "https://api.notholy.com/mcp",
+): Promise<RawKbEntry[]> {
+  if (!apiKey.trim()) return [];
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "application/json, text/event-stream",
+    Authorization: `Bearer ${apiKey.trim()}`,
+  };
+  let sessionId = "";
+  const rpc = async (id: number, method: string, params: Record<string, unknown>) => {
+    const resp = await fetchImpl(mcpUrl, {
+      method: "POST",
+      headers: { ...headers, ...(sessionId ? { "Mcp-Session-Id": sessionId } : {}) },
+      body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+      signal: AbortSignal.timeout(25_000),
+    });
+    const sid = resp.headers.get("mcp-session-id");
+    if (sid) sessionId = sid;
+    if (!resp.ok) throw new Error(`NotHoly MCP HTTP ${resp.status}`);
+    const text = await resp.text();
+    const jsonLine = text.trim().startsWith("{")
+      ? text.trim()
+      : (text.split(/\r?\n/).filter(l => l.startsWith("data:")).map(l => l.slice(5).trim()).find(l => l.startsWith("{")) ?? "{}");
+    return JSON.parse(jsonLine) as { result?: Record<string, unknown>; error?: { message?: string } };
+  };
+
+  await rpc(1, "initialize", {
+    protocolVersion: "2025-03-26",
+    capabilities: {},
+    clientInfo: { name: "openhack-kb-sync", version: "1.0.0" },
+  });
+  const listed = await rpc(2, "tools/list", {});
+  const tools = Array.isArray(listed.result?.tools) ? (listed.result.tools as { name?: string }[]).map(t => String(t.name ?? "")) : [];
+  const searchTool = tools.find(t => /cke_search|search|vuln_lookup/i.test(t));
+  if (!searchTool) return [];
+
+  const entries: RawKbEntry[] = [];
+  let rpcId = 3;
+  for (const topic of topics.slice(0, 6)) {
+    const called = await rpc(rpcId++, "tools/call", { name: searchTool, arguments: { query: topic, limit: 8 } });
+    const content = Array.isArray(called.result?.content) ? (called.result.content as { text?: string }[]) : [];
+    const blob = content.map(c => String(c.text ?? "")).join("\n").trim();
+    if (!blob) continue;
+    try {
+      const parsed = JSON.parse(blob) as unknown;
+      const items = Array.isArray(parsed)
+        ? parsed
+        : (parsed && typeof parsed === "object" && Array.isArray((parsed as { results?: unknown[] }).results)
+          ? (parsed as { results: unknown[] }).results
+          : [parsed]);
+      for (const raw of items.slice(0, 8)) {
+        if (!raw || typeof raw !== "object") continue;
+        const r = raw as Record<string, unknown>;
+        const title = String(r.title ?? r.name ?? r.id ?? topic).slice(0, 240);
+        const summary = String(r.summary ?? r.description ?? r.snippet ?? r.content ?? "").slice(0, 1000);
+        if (!summary) continue;
+        const extId = String(r.id ?? createHash("sha256").update(`${topic}:${title}`).digest("hex").slice(0, 16));
+        entries.push({
+          source: "notholy_cke",
+          kind: "advisory",
+          external_id: extId,
+          title,
+          summary,
+          cwe_ids: String(r.cwe ?? r.cwe_id ?? ""),
+          cve_ids: String(r.cve ?? r.cve_id ?? ""),
+          severity: String(r.severity ?? ""),
+          source_url: String(r.url ?? ""),
+        });
+      }
+    } catch {
+      const extId = createHash("sha256").update(`${topic}:${blob.slice(0, 200)}`).digest("hex").slice(0, 16);
+      entries.push({
+        source: "notholy_cke",
+        kind: "advisory",
+        external_id: extId,
+        title: `CKE: ${topic}`.slice(0, 240),
+        summary: blob.slice(0, 1000),
+      });
+    }
+  }
+  return entries;
+}
+
+export async function syncKb(
+  dbPath: string,
+  options: {
+    knowledgeDataDir: string;
+    sources?: string[];
+    notholyApiKey?: string;
+    githubToken?: string;
+    topics?: string[];
+    fetchImpl?: typeof fetch;
+  },
+): Promise<SyncSourceResult[]> {
+  const db = openKb(dbPath);
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const requested = new Set((options.sources ?? ["bundled", "cisa_kev", "ghsa", "osv"]).map(s => s.trim().toLowerCase()));
+  const results: SyncSourceResult[] = [];
+  try {
+    if (requested.has("bundled") || requested.has("all")) {
+      results.push(...seedBundledKb(db, options.knowledgeDataDir));
+    }
+    const runExternal = async (name: string, loader: () => Promise<RawKbEntry[]>) => {
+      try {
+        const rows = await loader();
+        results.push(stageAndPromote(db, name, rows));
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const now = utcNow();
+        db.prepare(
+          "INSERT INTO kb_sync_log (source, status, accepted, rejected, ignored, sha256, detail, scanned_at) VALUES (?, ?, 0, 0, 0, '', ?, ?)",
+        ).run(name, "fetch_error", msg.slice(0, 240), now);
+        results.push({ source: name, status: "fetch_error", accepted: 0, rejected: 0, ignored: 0, sha256: "", detail: msg.slice(0, 240), scanned_at: now });
+      }
+    };
+    if (requested.has("cisa_kev") || requested.has("all")) {
+      await runExternal("cisa_kev", () => fetchCisaKevEntries(fetchImpl));
+    }
+    if (requested.has("ghsa") || requested.has("all")) {
+      await runExternal("ghsa", () => fetchGhsaEntries(fetchImpl, options.githubToken ?? process.env.GITHUB_TOKEN ?? ""));
+    }
+    if (requested.has("osv") || requested.has("all")) {
+      await runExternal("osv", () => fetchOsvEntries(fetchImpl));
+    }
+    if (requested.has("notholy") || requested.has("notholy_cke")) {
+      if (options.notholyApiKey?.trim()) {
+        await runExternal("notholy_cke", () =>
+          fetchNotHolyCkeEntries(options.notholyApiKey!, options.topics?.length ? options.topics : DEFAULT_NOTHOLY_KB_TOPICS, fetchImpl),
+        );
+      } else {
+        results.push({ source: "notholy_cke", status: "skipped", accepted: 0, rejected: 0, ignored: 0, sha256: "", detail: "No NotHoly API key configured", scanned_at: utcNow() });
+      }
+    }
+  } finally {
+    db.close();
+  }
+  return results;
+}
+
+export function searchKb(
+  dbPath: string,
+  query: string,
+  options: { source?: string; domain?: string; cwe?: string; limit?: number } = {},
+): KbSearchResult[] {
+  if (!existsSync(dbPath)) return [];
+  const db = openKb(dbPath, { readonly: true });
+  try {
+    const cap = Math.max(1, Math.min(25, options.limit ?? 8));
+    const where: string[] = [];
+    const params: (string | number)[] = [];
+    if (options.source?.trim()) { where.push("e.source = ?"); params.push(options.source.trim().toLowerCase()); }
+    if (options.domain?.trim()) { where.push("e.domain = ?"); params.push(options.domain.trim().toLowerCase()); }
+    if (options.cwe?.trim()) { where.push("UPPER(e.cwe_ids) LIKE ?"); params.push(`%${options.cwe.trim().toUpperCase()}%`); }
+
+    const tokens = (query.match(/[A-Za-z0-9_.-]{2,40}/g) ?? []).filter(t => !["AND", "OR", "NOT", "NEAR"].includes(t.toUpperCase())).slice(0, 10);
+    const ftsExpr = tokens.map(t => `"${t.replaceAll('"', "")}"`).join(" OR ");
+    let rows: Record<string, unknown>[] = [];
+    if (ftsExpr) {
+      const sql = `SELECT e.*, bm25(kb_fts) AS rank FROM kb_fts f JOIN kb_entries e ON e.id = f.entry_id WHERE kb_fts MATCH ? ${where.length ? `AND ${where.join(" AND ")}` : ""} ORDER BY e.kev DESC, rank ASC LIMIT ?`;
+      try {
+        rows = db.prepare(sql).all(ftsExpr, ...params, cap) as Record<string, unknown>[];
+      } catch {
+        rows = [];
+      }
+    }
+    if (!rows.length) {
+      const fbWhere = [...where];
+      const fbParams = [...params];
+      if (query.trim()) {
+        const needle = `%${query.trim().toLowerCase()}%`;
+        fbWhere.push("(LOWER(e.external_id) LIKE ? OR LOWER(e.title) LIKE ? OR LOWER(e.summary) LIKE ? OR LOWER(e.cwe_ids) LIKE ? OR LOWER(e.cve_ids) LIKE ?)");
+        fbParams.push(needle, needle, needle, needle, needle);
+      }
+      const sql = `SELECT e.* FROM kb_entries e ${fbWhere.length ? `WHERE ${fbWhere.join(" AND ")}` : ""} ORDER BY e.kev DESC, COALESCE(e.cvss, 0) DESC, e.id ASC LIMIT ?`;
+      rows = db.prepare(sql).all(...fbParams, cap) as Record<string, unknown>[];
+    }
+    return rows.map((r) => ({
+      source: String(r.source ?? ""),
+      id: String(r.external_id ?? ""),
+      title: String(r.title ?? ""),
+      description: String(r.summary ?? "").slice(0, 360),
+      ...(r.cwe_ids ? { cwe: String(r.cwe_ids) } : {}),
+      ...(r.cve_ids ? { cve: String(r.cve_ids) } : {}),
+      ...(r.domain ? { domain: String(r.domain) } : {}),
+      ...(r.package_name ? { package: String(r.package_name) } : {}),
+      ...(r.affected_versions ? { affected_versions: String(r.affected_versions) } : {}),
+      ...(r.severity ? { severity: String(r.severity) } : {}),
+      ...(typeof r.cvss === "number" ? { cvss: r.cvss } : {}),
+      ...(r.kev ? { kev: true } : {}),
+      ...(r.source_url ? { url: String(r.source_url) } : {}),
+    }));
+  } finally {
+    db.close();
+  }
+}
+
+export function kbStats(dbPath: string): {
+  exists: boolean;
+  path: string;
+  totalEntries: number;
+  bySource: Record<string, number>;
+  kevCount: number;
+  cveCount: number;
+  stagingPending: number;
+  recentSyncs: Record<string, unknown>[];
+} {
+  if (!existsSync(dbPath)) {
+    return { exists: false, path: dbPath, totalEntries: 0, bySource: {}, kevCount: 0, cveCount: 0, stagingPending: 0, recentSyncs: [] };
+  }
+  const db = openKb(dbPath, { readonly: true });
+  try {
+    const srcRows = db.prepare("SELECT source, COUNT(*) AS cnt FROM kb_entries GROUP BY source ORDER BY source").all() as { source: string; cnt: number }[];
+    const bySource = Object.fromEntries(srcRows.map(r => [r.source, Number(r.cnt)]));
+    const totalEntries = Object.values(bySource).reduce((a, b) => a + b, 0);
+    const kevCount = Number((db.prepare("SELECT COUNT(*) AS cnt FROM kb_entries WHERE kev = 1").get() as { cnt: number } | null)?.cnt ?? 0);
+    const cveCount = Number((db.prepare("SELECT COUNT(*) AS cnt FROM kb_entries WHERE cve_ids != ''").get() as { cnt: number } | null)?.cnt ?? 0);
+    const stagingPending = Number((db.prepare("SELECT COUNT(*) AS cnt FROM kb_staging").get() as { cnt: number } | null)?.cnt ?? 0);
+    const recentSyncs = db.prepare("SELECT source, status, accepted, rejected, ignored, sha256, scanned_at FROM kb_sync_log ORDER BY id DESC LIMIT 12").all() as Record<string, unknown>[];
+    return { exists: true, path: dbPath, totalEntries, bySource, kevCount, cveCount, stagingPending, recentSyncs };
+  } finally {
+    db.close();
+  }
+}

@@ -14,6 +14,8 @@ export function parseCli(args: string[]) {
     workers: { type: "string" }, steps: { type: "string" }, reasoning: { type: "string" },
     context: { type: "string" }, "fail-on": { type: "string" }, state: { type: "string" },
     severity: { type: "string" },
+    sources: { type: "string" }, source: { type: "string" }, domain: { type: "string" },
+    notholy: { type: "boolean" }, topics: { type: "string" },
   } });
 }
 export type CliValues = ReturnType<typeof parseCli>["values"];
@@ -44,6 +46,7 @@ const commands: Record<string, { usage: string; description: string; flags: stri
   providers: { usage: "providers [--json]", description: "Check API-key configuration and existing Codex/Claude Code subscription logins.\nSubscription providers use the installed CLI login without extra configuration.\nAlias: doctor.", flags: ["json"], min: 0, max: 0 },
   config: { usage: "config [set <key> <value>] [--json]", description: "Show settings, or set provider, model, workers, steps, reasoning, context, port, updateCheck or telemetry.\nUse reasoning default to clear an override. updateCheck and telemetry take on or off. Configure API keys in the dashboard\nor with OPENAI_API_KEY / ANTHROPIC_API_KEY. Alias: settings.", flags: ["json"], min: 0, max: 3 },
   docker: { usage: "docker [status] [--json]", description: "Pentests run in a Docker sandbox.\nShows whether Docker is installed and running, and where to get it when it is missing.\nOpenHack does not install Docker for you.", flags: ["json"], min: 0, max: 1 },
+  kb: { usage: "kb [status|sync|search <query>] [--sources LIST] [--notholy] [--source NAME] [--domain NAME] [--topics TEXT] [--json]", description: "Manage the local SQLite FTS5 security knowledge base (~/.openhack/kb.db).\nstatus: show indexed counts by source (CWE, WSTG, ATT&CK, business logic, CISA KEV, GHSA, OSV).\nsync: stage, validate, and promote bundled taxonomies + open-source CVE/advisory feeds (add --notholy to include NotHoly CKE 2.0 MCP generic topic lookups).\nsearch <query>: query the local FTS5 index offline.", flags: ["sources", "source", "domain", "notholy", "topics", "json"], min: 0, max: 2 },
   version: { usage: "version", description: "Print the installed OpenHack version.", flags: [], min: 0, max: 0 },
   update: { usage: "update [check] [--json]", description: "Update this clone from the fork's main: fetch, fast-forward, reinstall, and rebuild.\nA running background dashboard is restarted on the rebuilt copy. Refused while a scan or pentest is running, or when the clone has uncommitted changes.\ncheck: only say whether main is ahead.\nTurn the automatic check off with: openhack config set updateCheck off", flags: ["json", "port"], min: 0, max: 1 },
 };
@@ -70,6 +73,12 @@ export function validateCli(positionals: string[], values: CliValues): void {
   }
   if (name === "config" && count && (positionals[1] !== "set" || count !== 3)) throw new Error("Use openhack config or openhack config set <key> <value>.");
   if (name === "docker" && positionals[1] !== undefined && positionals[1] !== "status") throw new Error(positionals[1] === "install" ? `OpenHack does not install Docker. Get it from ${DOCKER_INSTALL_URL}, then run openhack docker status.` : "Use openhack docker status.");
+  if (name === "kb") {
+    const action = positionals[1] ?? "status";
+    if (!["status", "sync", "search"].includes(action)) throw new Error("Use openhack kb status, openhack kb sync, or openhack kb search <query>.");
+    if (action === "search" && !positionals[2]?.trim()) throw new Error("Usage: openhack kb search <query> [--source NAME] [--domain NAME] [--json]");
+    if (action !== "search" && count > 1) throw new Error(`Usage: openhack kb ${action}`);
+  }
 }
 
 export function helpFor(topic?: string): string {
@@ -95,6 +104,7 @@ Run openhack to open the local dashboard, starting it in the background if neede
   providers                   Check provider availability (alias: doctor)
   config [set <key> <value>]   Show or update settings (alias: settings)
   docker [status]              Check Docker for pentests
+  kb [status|sync|search]      Manage the local FTS5 CVE/CWE/business-logic knowledge base
   update [check]               Update OpenHack to the newest release
   help [command]              Show command-specific help
   version                     Print installed version

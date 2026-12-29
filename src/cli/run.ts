@@ -11,6 +11,9 @@ import { printScans, printFindings, printScan, safe } from "./display";
 
 import { startScanProgress } from "./scan-progress";
 import { Docker, type DockerStatus } from "../harnesses/pentest/docker";
+import { engineRoot as findEngineRoot } from "../harnesses/pentest/engine";
+import { defaultKbPath, kbStats, searchKb, syncKb } from "../core/kb";
+import { join } from "node:path";
 import { DOCKER_INSTALL_URL } from "../shared/pentest";
 import { version } from "../../package.json";
 import { Updater } from "../core/updates";
@@ -129,6 +132,44 @@ export async function runCli(args: string[], injectedWorkspace?: LocalWorkspace)
     const docker = new Docker();
     const show = (status: DockerStatus) => values.json ? json(status) : console.log(safe(status.state === "ready" ? `${status.detail}. Pentests can run.` : status.state === "missing" ? `${status.detail}\nGet Docker: ${DOCKER_INSTALL_URL}` : status.detail));
     return show(await docker.status());
+  }
+  if (command === "kb") {
+    const action = positionals[1] ?? "status";
+    const dbPath = defaultKbPath(workspace.home);
+    if (action === "status") {
+      const stats = kbStats(dbPath);
+      if (values.json) return json(stats);
+      if (!stats.exists) return console.log(`Knowledge base not initialized yet (${dbPath}).\nRun: openhack kb sync`);
+      const breakdown = Object.entries(stats.bySource).map(([k, v]) => `  - ${k}: ${v}`).join("\n");
+      return console.log(`Knowledge base: ${stats.path}\nEntries: ${stats.totalEntries} (CVEs: ${stats.cveCount}, CISA KEV: ${stats.kevCount}, staging: ${stats.stagingPending})\n${breakdown}`);
+    }
+    if (action === "sync") {
+      const engineDir = findEngineRoot();
+      const knowledgeDataDir = engineDir ? join(engineDir, "src", "ph4", "assets", "artex", "knowledge", "data") : "";
+      const sources = values.sources
+        ? values.sources.split(",").map(s => s.trim()).filter(Boolean)
+        : ["bundled", "cisa_kev", "ghsa", "osv"];
+      if (values.notholy && !sources.includes("notholy") && !sources.includes("notholy_cke")) sources.push("notholy_cke");
+      const creds = sources.some(s => s === "notholy" || s === "notholy_cke") ? await readCredentials(workspace.home) : {};
+      const topics = values.topics ? values.topics.split(";").map(s => s.trim()).filter(Boolean) : undefined;
+      const results = await syncKb(dbPath, { knowledgeDataDir, sources, notholyApiKey: creds.notholy, topics });
+      if (values.json) return json({ path: dbPath, results, stats: kbStats(dbPath) });
+      for (const r of results) {
+        console.log(`- ${r.source} — ${r.status} — accepted ${r.accepted} / rejected ${r.rejected} / ignored ${r.ignored}${r.sha256 ? ` — scan ${r.sha256}` : ""}${r.detail ? ` (${safe(r.detail)})` : ""}`);
+      }
+      return;
+    }
+    if (action === "search") {
+      const q = requireArg(2, "search query");
+      const hits = searchKb(dbPath, q, { source: values.source, domain: values.domain, limit: 10 });
+      if (values.json) return json(hits);
+      if (!hits.length) return console.log("No matching knowledge base entries. Run `openhack kb sync` if the KB is not initialized.");
+      for (const h of hits) {
+        const meta = [h.source, h.cwe, h.cve, h.kev ? "KEV" : "", h.domain].filter(Boolean).join(" · ");
+        console.log(`[${meta}] ${h.id}: ${safe(h.title)}\n  ${safe(h.description)}`);
+      }
+      return;
+    }
   }
   if (command === "providers") {
     const providers = await providerStatuses(true, await readCredentials(workspace.home), (await workspace.getConfiguration()).customEndpoints ?? []);

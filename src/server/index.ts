@@ -101,7 +101,7 @@ const hitlCommandSchema = z.object({
   action: z.enum([
     "steer", "kill", "resume", "message", "approve_allowlist", "reject_allowlist",
     "gate_explore", "gate_deny", "gate_chaining", "gate_suggest", "gate_proceed", "gate_rerun_recon",
-    "provide_otp", "request_login", "provide_session", "extend_time", "answer_operator_check",
+    "provide_otp", "request_login", "provide_session", "extend_time", "answer_operator_check", "update_invariant",
   ]),
   intent: z.string().trim().min(1).max(200).optional(),
   focus: z.string().trim().max(500).optional(),
@@ -131,6 +131,14 @@ const hitlCommandSchema = z.object({
   // answer_operator_check: operator's external verification reply for a pending capability:operator-check:* node.
   checkId: z.string().trim().min(1).max(200).startsWith("capability:operator-check:").optional(),
   answer: z.string().trim().min(1).max(2000).optional(),
+  // update_invariant: operator-consented business-logic invariant enrichment (add/approve/deny).
+  op: z.enum(["add", "approve", "deny"]).optional(),
+  invariantId: z.string().trim().min(1).max(200).startsWith("capability:invariant:").optional(),
+  domain: z.string().trim().min(1).max(60).optional(),
+  title: z.string().trim().min(1).max(160).optional(),
+  property: z.string().trim().min(1).max(400).optional(),
+  cwe: z.string().trim().min(1).max(24).optional(),
+  routes: z.array(z.string().trim().min(1).max(160)).max(10).optional(),
   confirmed: z.boolean(),
 }).strict().superRefine((data, ctx) => {
   if (!HITL_CONSENT_EXEMPT.has(data.action) && data.confirmed !== true) {
