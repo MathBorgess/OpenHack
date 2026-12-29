@@ -123,6 +123,52 @@ describe("ARTEX-FULL dashboard ablation", () => {
     expect(provenanceOf(graph.nodes.get("hyp:1")!)).toEqual({ writer: "worker", intent: "auth", evidence: "e1" });
   });
 
+  test("credential graph nodes and evidence-cited hypotheses replay cleanly with derived_from provenance", () => {
+    const events = [
+      { at: "t0", event: "graph", op: "node", id: "goal:target", kind: "goal", label: "https://api.example.com", data: {} },
+      {
+        at: "t1", event: "graph", op: "node", id: "credential:jwt-admin", kind: "credential",
+        label: "Admin JWT",
+        data: { redacted_value: "eyJh...[REDACTED:120ch]", origin: "jwt_inspect", scope: ["api.example.com"], validity: "valid", timestamp: "2026-12-28T12:00:00Z", written_by: "w1" },
+      },
+      {
+        at: "t2", event: "graph", op: "node", id: "hypothesis:admin-bypass", kind: "hypothesis",
+        label: "Admin token grants export access",
+        data: { status: "confirmed", written_by: "w1", intent: "intent:auth", evidence_ids: ["credential:jwt-admin", "probe:0007"] },
+      },
+      { at: "t3", event: "graph", op: "edge", source: "hypothesis:admin-bypass", target: "credential:jwt-admin", kind: "derived_from", data: {} },
+    ];
+    const graph = graphFromEvents(events);
+    expect(graph.nodes.get("credential:jwt-admin")?.kind).toBe("credential");
+    expect(provenanceOf(graph.nodes.get("hypothesis:admin-bypass")!)).toEqual({
+      writer: "w1",
+      intent: "intent:auth",
+      evidence: "credential:jwt-admin, probe:0007",
+    });
+    expect(graph.edges).toContainEqual({ source: "hypothesis:admin-bypass", target: "credential:jwt-admin", kind: "derived_from" });
+  });
+
+  test("rate_policy graph nodes replay with per-origin rps and throttled state", () => {
+    const events = [
+      { at: "t0", event: "graph", op: "node", id: "goal:target", kind: "goal", label: "https://api.example.com", data: {} },
+      {
+        at: "t1", event: "graph", op: "node", id: "rate_policy:https-api.example.com", kind: "rate_policy",
+        label: "https://api.example.com (10 req/s)",
+        data: { origin: "https://api.example.com", rps: 10, state: "normal", throttle_events: 0 },
+      },
+      {
+        at: "t2", event: "graph", op: "update", id: "rate_policy:https-api.example.com",
+        data: { rps: 5, state: "throttled", throttle_events: 1, last_status: 429 },
+      },
+    ];
+    const graph = graphFromEvents(events);
+    const node = graph.nodes.get("rate_policy:https-api.example.com");
+    expect(node?.kind).toBe("rate_policy");
+    expect(node?.data.rps).toBe(5);
+    expect(node?.data.state).toBe("throttled");
+    expect(node?.data.throttle_events).toBe(1);
+  });
+
   test("ScopeSentry host/service/route nodes preserve scopesentry provenance and keep only routes in unexplored surface", () => {
     const events = [
       { at: "t0", event: "graph", op: "node", id: "goal:target", kind: "goal", label: "https://app.example.com", data: {} },

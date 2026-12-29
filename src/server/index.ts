@@ -70,14 +70,14 @@ const emptyBodySchema = z.object({}).strict();
 const startRunSchema = z.object({
   model: z.object({ provider: z.string().trim().min(1).max(200), name: z.string().trim().min(1).max(200) }).strict().optional(),
   maxTurns: z.number().int().min(0).max(200).optional(),
-  workers: z.number().int().min(1).max(8).optional(),
+  workers: z.number().int().min(1).max(16).optional(),
   carryLearnings: z.boolean().optional(),
 }).strict();
 /** Resuming a pentest run: nothing, or an optional model swap, per-intent turn cap, and/or worker count override. */
 const resumeRunSchema = z.object({
   model: z.object({ provider: z.string().trim().min(1).max(200), name: z.string().trim().min(1).max(200) }).strict().optional(),
   maxTurns: z.number().int().min(0).max(200).optional(),
-  workers: z.number().int().min(1).max(8).optional(),
+  workers: z.number().int().min(1).max(16).optional(),
   // Operator-consented recon re-run on Resume (behind PentestConsentDialog). Absent keeps the continued
   // run byte-identical (recon skipped, mapped routes reused).
   resumeRecon: z.array(z.enum(["all", "katana", "nuclei", "scopesentry"])).max(4).optional(),
@@ -87,7 +87,7 @@ const switchModelSchema = z.object({
   model: z.object({ provider: z.string().trim().min(1).max(200), name: z.string().trim().min(1).max(200) }).strict(),
   confirmed: z.literal(true),
   maxTurns: z.number().int().min(0).max(200).optional(),
-  workers: z.number().int().min(1).max(8).optional(),
+  workers: z.number().int().min(1).max(16).optional(),
 }).strict();
 const revertFallbackSchema = z.object({
   role: z.string().trim().min(1).max(80),
