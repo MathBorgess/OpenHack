@@ -101,7 +101,7 @@ const hitlCommandSchema = z.object({
   action: z.enum([
     "steer", "kill", "resume", "message", "approve_allowlist", "reject_allowlist",
     "gate_explore", "gate_deny", "gate_chaining", "gate_suggest", "gate_proceed", "gate_rerun_recon",
-    "provide_otp", "request_login", "provide_session", "extend_time",
+    "provide_otp", "request_login", "provide_session", "extend_time", "answer_operator_check",
   ]),
   intent: z.string().trim().min(1).max(200).optional(),
   focus: z.string().trim().max(500).optional(),
@@ -128,6 +128,9 @@ const hitlCommandSchema = z.object({
   ).optional(),
   // extend_time: consented minutes added to an active run's wall-clock budget.
   minutes: z.number().int().min(5).max(240).optional(),
+  // answer_operator_check: operator's external verification reply for a pending capability:operator-check:* node.
+  checkId: z.string().trim().min(1).max(200).startsWith("capability:operator-check:").optional(),
+  answer: z.string().trim().min(1).max(2000).optional(),
   confirmed: z.boolean(),
 }).strict().superRefine((data, ctx) => {
   if (!HITL_CONSENT_EXEMPT.has(data.action) && data.confirmed !== true) {
