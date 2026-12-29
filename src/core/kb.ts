@@ -597,51 +597,99 @@ export async function fetchNotHolyCkeEntries(
   });
   const listed = await rpc(2, "tools/list", {});
   const tools = Array.isArray(listed.result?.tools) ? (listed.result.tools as { name?: string }[]).map(t => String(t.name ?? "")) : [];
-  const searchTool = tools.find(t => /cke_search|search|vuln_lookup/i.test(t));
-  if (!searchTool) return [];
+  const ckeTool = tools.find(t => t === "cke_search") ?? tools.find(t => /cke_search/i.test(t));
+  const vulnSearchTool = tools.find(t => t === "vuln_search") ?? tools.find(t => /vuln_search/i.test(t));
+  if (!ckeTool && !vulnSearchTool) return [];
 
-  const entries: RawKbEntry[] = [];
-  let rpcId = 3;
-  for (const topic of topics.slice(0, 6)) {
-    const called = await rpc(rpcId++, "tools/call", { name: searchTool, arguments: { query: topic, limit: 8 } });
-    const content = Array.isArray(called.result?.content) ? (called.result.content as { text?: string }[]) : [];
-    const blob = content.map(c => String(c.text ?? "")).join("\n").trim();
-    if (!blob) continue;
+  const parseMcpJsonArray = (blob: string): Record<string, unknown>[] => {
+    const trimmed = blob.trim();
+    const arrStart = trimmed.indexOf("[");
+    const objStart = trimmed.indexOf("{");
+    const start = arrStart >= 0 && (objStart < 0 || arrStart < objStart) ? arrStart : objStart;
+    if (start < 0) return [];
     try {
-      const parsed = JSON.parse(blob) as unknown;
+      const parsed = JSON.parse(trimmed.slice(start)) as unknown;
       const items = Array.isArray(parsed)
         ? parsed
         : (parsed && typeof parsed === "object" && Array.isArray((parsed as { results?: unknown[] }).results)
           ? (parsed as { results: unknown[] }).results
           : [parsed]);
-      for (const raw of items.slice(0, 8)) {
-        if (!raw || typeof raw !== "object") continue;
-        const r = raw as Record<string, unknown>;
-        const title = String(r.title ?? r.name ?? r.id ?? topic).slice(0, 240);
-        const summary = String(r.summary ?? r.description ?? r.snippet ?? r.content ?? "").slice(0, 1000);
-        if (!summary) continue;
-        const extId = String(r.id ?? createHash("sha256").update(`${topic}:${title}`).digest("hex").slice(0, 16));
+      return items.filter((it): it is Record<string, unknown> => Boolean(it && typeof it === "object"));
+    } catch {
+      return [];
+    }
+  };
+
+  const entries: RawKbEntry[] = [];
+  let rpcId = 3;
+  if (ckeTool) {
+    for (const topic of topics.slice(0, 6)) {
+      const called = await rpc(rpcId++, "tools/call", { name: ckeTool, arguments: { query: topic, limit: 20 } });
+      const content = Array.isArray(called.result?.content) ? (called.result.content as { text?: string }[]) : [];
+      const blob = content.map(c => String(c.text ?? "")).join("\n").trim();
+      if (!blob) continue;
+      const items = parseMcpJsonArray(blob);
+      if (items.length) {
+        for (const r of items.slice(0, 20)) {
+          const title = String(r.title ?? r.headingPath ?? r.name ?? r.id ?? topic).slice(0, 240);
+          const summary = String(r.snippet ?? r.summary ?? r.description ?? r.content ?? "").slice(0, 1000);
+          if (!summary) continue;
+          const extId = String(r.id ?? r.documentId ?? createHash("sha256").update(`${topic}:${title}`).digest("hex").slice(0, 16));
+          const srcObj = r.source && typeof r.source === "object" ? (r.source as { name?: string; id?: string }) : undefined;
+          entries.push({
+            source: "notholy_cke",
+            kind: "advisory",
+            external_id: extId,
+            title,
+            summary,
+            body: [srcObj?.name ? `Source: ${srcObj.name}` : "", String(r.headingPath ?? "")].filter(Boolean).join(" · "),
+            cwe_ids: String(r.cwe ?? r.cwe_id ?? ""),
+            cve_ids: String(r.cve ?? r.cve_id ?? ""),
+            severity: String(r.severity ?? ""),
+            source_url: String(r.url ?? ""),
+          });
+        }
+      } else {
+        const extId = createHash("sha256").update(`${topic}:${blob.slice(0, 200)}`).digest("hex").slice(0, 16);
         entries.push({
           source: "notholy_cke",
           kind: "advisory",
           external_id: extId,
-          title,
-          summary,
-          cwe_ids: String(r.cwe ?? r.cwe_id ?? ""),
-          cve_ids: String(r.cve ?? r.cve_id ?? ""),
-          severity: String(r.severity ?? ""),
-          source_url: String(r.url ?? ""),
+          title: `CKE: ${topic}`.slice(0, 240),
+          summary: blob.slice(0, 1000),
         });
       }
-    } catch {
-      const extId = createHash("sha256").update(`${topic}:${blob.slice(0, 200)}`).digest("hex").slice(0, 16);
-      entries.push({
-        source: "notholy_cke",
-        kind: "advisory",
-        external_id: extId,
-        title: `CKE: ${topic}`.slice(0, 240),
-        summary: blob.slice(0, 1000),
-      });
+    }
+  }
+  if (vulnSearchTool) {
+    const queries: Record<string, unknown>[] = [
+      { kev: true, min_cvss: 8.0, sort: "newest", limit: 50 },
+      { min_cvss: 9.0, sort: "newest", limit: 50 },
+    ];
+    for (const qArgs of queries) {
+      const called = await rpc(rpcId++, "tools/call", { name: vulnSearchTool, arguments: qArgs });
+      const content = Array.isArray(called.result?.content) ? (called.result.content as { text?: string }[]) : [];
+      const blob = content.map(c => String(c.text ?? "")).join("\n").trim();
+      for (const r of parseMcpJsonArray(blob).slice(0, 50)) {
+        const id = String(r.id ?? "").trim();
+        if (!id) continue;
+        const title = String(r.title ?? id).slice(0, 240);
+        entries.push({
+          source: "notholy_cke",
+          kind: "cve",
+          external_id: id,
+          cve_ids: id.toUpperCase().startsWith("CVE-") ? id.toUpperCase() : String(r.cve ?? ""),
+          cwe_ids: String(r.cwe ?? r.cwe_id ?? ""),
+          title: `${id}: ${title}`.slice(0, 240),
+          summary: String(r.summary ?? r.description ?? title).slice(0, 1000),
+          severity: String(r.severity ?? "").toLowerCase(),
+          cvss: typeof r.cvss === "number" ? r.cvss : null,
+          epss: typeof r.epss === "number" ? r.epss : null,
+          kev: Boolean(r.kev),
+          retrieved_at: String(r.published ?? utcNow()),
+          source_url: id.toUpperCase().startsWith("CVE-") ? `https://nvd.nist.gov/vuln/detail/${encodeURIComponent(id)}` : "",
+        });
+      }
     }
   }
   return entries;
