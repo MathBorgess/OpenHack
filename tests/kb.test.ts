@@ -13,7 +13,10 @@ import {
 } from "../src/core/kb";
 import { LocalPentests } from "../src/harnesses/pentest/pentests";
 import type { HarnessLauncher } from "../src/harnesses/pentest/runner";
-import { businessInvariants } from "../web/src/pages/pentests/cognition";
+import { fetchWaybackDiffSeeds, isPublicWaybackHost } from "../src/core/wayback";
+import { LocalWorkspace } from "../src/core/workspace";
+import { startDashboard } from "../src/server/index";
+import { batchGate, businessInvariants, temporalDiff } from "../web/src/pages/pentests/cognition";
 
 const KNOWLEDGE_DATA_DIR = resolve(
   import.meta.dir,
@@ -442,4 +445,155 @@ test("Pilar 1: businessInvariants parser and LocalPentests.hitlCommand update_in
   } finally {
     releaseRun();
   }
+});
+
+test("Wayback CDX fetcher collects historical URLs & multi-digest JS snapshots without real network", async () => {
+  expect(isPublicWaybackHost("app.example.com")).toBe(true);
+  expect(isPublicWaybackHost("localhost")).toBe(false);
+  expect(isPublicWaybackHost("127.0.0.1")).toBe(false);
+
+  const localSkip = await fetchWaybackDiffSeeds("localhost");
+  expect(localSkip.ok).toBe(false);
+
+  const fakeFetch = (async (input: string | URL | Request) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("/cdx/search/cdx")) {
+      return new Response(
+        JSON.stringify([
+          ["timestamp", "original", "mimetype", "statuscode", "digest", "length"],
+          ["20250101000000", "https://app.example.com/v1/old-route", "application/json", "200", "DIG1", "120"],
+          ["20250105000000", "https://app.example.com/assets/main.js", "application/javascript", "200", "JSOLD", "200"],
+          ["20260110000000", "https://app.example.com/assets/main.js", "application/javascript", "200", "JSNEW", "260"],
+        ]),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url.includes("20250105000000id_")) return new Response('fetch("/api/v1/old");', { status: 200 });
+    if (url.includes("20260110000000id_")) return new Response('fetch("/api/v2/new");', { status: 200 });
+    return new Response("", { status: 404 });
+  }) as typeof fetch;
+
+  const res = await fetchWaybackDiffSeeds("app.example.com", { fetchImpl: fakeFetch });
+  expect(res.ok).toBe(true);
+  expect(res.urls.length).toBe(3);
+  expect(res.jsSnapshots.length).toBe(1);
+  expect(res.jsSnapshots[0]!.digest).toBe("JSNEW");
+  expect(res.jsSnapshots[0]!.previousDigest).toBe("JSOLD");
+  expect(res.jsSnapshots[0]!.content).toContain("/api/v2/new");
+  expect(res.jsSnapshots[0]!.previousContent).toContain("/api/v1/old");
+});
+
+test("Dashboard loopback API exposes /api/kb/status, /api/kb/sync, /api/kb/search and hunting defaults/batch HITL", async () => {
+  const home = await mkdtemp(join(tmpdir(), "openhack-kb-api-"));
+  roots.push(home);
+  const workspace = new LocalWorkspace({ home });
+  const server = startDashboard({ workspace, port: 0 });
+  const base = `http://127.0.0.1:${server.port}`;
+  try {
+    const st0 = await fetch(`${base}/api/kb/status`).then((r) => r.json()) as { stats: { exists: boolean }; notholyConfigured: boolean };
+    expect(st0.stats.exists).toBe(false);
+
+    const synced = await fetch(`${base}/api/kb/sync`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-OpenHack-Client": "dashboard" },
+      body: JSON.stringify({ sources: ["bundled"] }),
+    }).then((r) => r.json()) as { stats: { exists: boolean; totalEntries: number } };
+    expect(synced.stats.exists).toBe(true);
+    expect(synced.stats.totalEntries).toBeGreaterThan(1500);
+
+    const found = await fetch(`${base}/api/kb/search?q=concurrent+playback&domain=streaming_media`).then((r) => r.json()) as {
+      hits: Array<{ id: string }>;
+    };
+    expect(found.hits.some((h) => h.id === "streaming-concurrent-screens")).toBe(true);
+  } finally {
+    await server.stop(true);
+  }
+
+  // Verify hunting defaults flow into launcher (caidoEnabled + batch_approve/batch_finish consent gates)
+  let capturedCaido: boolean | undefined;
+  let capturedBatchMode: boolean | undefined;
+  const delivered: string[] = [];
+  let releaseRun!: () => void;
+  const launcher: HarnessLauncher = (opts) => {
+    capturedCaido = opts.caidoEnabled;
+    capturedBatchMode = opts.engagement.hunting?.batch_mode;
+    return {
+      done: new Promise<number>((resolveDone) => {
+        releaseRun = () => {
+          opts.onEvent({ at: new Date().toISOString(), event: "done", state: "cancelled" });
+          resolveDone(130);
+        };
+      }),
+      async writeHitl(text) {
+        delivered.push(text);
+      },
+      stop() {
+        releaseRun();
+      },
+    };
+  };
+  const pentests = new LocalPentests({
+    home,
+    skipChecks: true,
+    launcher,
+    defaults: async () => ({ caidoEnabled: true, kbEnabled: true, batchMode: true, batchSize: 8, dedicatedJsAnalysts: 3, waybackDiff: false }),
+    model: async () => ({ ok: true, label: "Mock", api: "responses", model: "gpt-5-mini", key: "k" }),
+  });
+  const eng = await pentests.create({
+    name: "Hunting Batch Test",
+    targetUrl: "https://app.example.test",
+    scope: ["app.example.test"],
+    authorization: { authorizedBy: "Owner", reference: "REF-B", confirmed: true },
+    experiment: { preset: "artex_full", cognition: true },
+  });
+  const run = await pentests.startRun(eng.id);
+  try {
+    expect(capturedCaido).toBe(true);
+    expect(capturedBatchMode).toBe(true);
+    await expect(
+      pentests.hitlCommand(eng.id, run.id, { action: "batch_approve", batchId: "batch-1", confirmed: false }),
+    ).rejects.toThrow(/consent/i);
+    const okApp = await pentests.hitlCommand(eng.id, run.id, {
+      action: "batch_approve",
+      batchId: "batch-1",
+      selectedIds: ["slice:s1"],
+      confirmed: true,
+    });
+    expect(okApp.ok).toBe(true);
+    const okFin = await pentests.hitlCommand(eng.id, run.id, { action: "batch_finish", confirmed: true });
+    expect(okFin.ok).toBe(true);
+    expect(delivered.at(-1)).toContain('"action":"batch_finish"');
+  } finally {
+    releaseRun();
+  }
+
+  // UI parsers for temporalDiff & batchGate
+  const td = temporalDiff([
+    {
+      at: "2026-12-29T12:00:00Z",
+      event: "temporal_diff",
+      has_prior_run: true,
+      wayback_available: true,
+      summary: { added_routes: 2, changed_routes: 1, historical_routes: 3, wayback_urls: 10, js_bundles_diffed: 1, js_added_endpoints: 2, js_removed_endpoints: 1 },
+      routes_diff: { added: ["/v2/new"], changed: [{ path: "/v2/me", old_status: 401, new_status: 200 }], removed_or_historical: ["/v1/old"] },
+      js_diff: { added_endpoints: ["/api/v2/new"], removed_endpoints: ["/api/v1/old"] },
+    },
+  ]);
+  expect(td?.waybackAvailable).toBe(true);
+  expect(td?.summary.addedRoutes).toBe(2);
+
+  const bg = batchGate([
+    {
+      at: "2026-12-29T12:01:00Z",
+      event: "batch_gate",
+      state: "waiting",
+      next_batch_id: "batch-1",
+      completed_count: 0,
+      total_batches: 2,
+      batch_size: 8,
+      batches: [{ id: "batch-1", index: 1, title: "Batch 1", status: "pending", count: 1, kinds: ["js_diff_added"], items: [{ id: "slice:1", kind: "js_diff_added", title: "New JS route", target: "/api/v2/new", severity: "high", cwe: "CWE-862", rationale: "Added in JS diff" }] }],
+    },
+  ]);
+  expect(bg?.state).toBe("waiting");
+  expect(bg?.batches[0]?.items[0]?.id).toBe("slice:1");
 });

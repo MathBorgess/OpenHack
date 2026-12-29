@@ -36,7 +36,7 @@ export const settingsSchema = z.object({
    */
   cyberAccess: z.enum(cyberAccessPrograms).optional(),
   context: z.string().max(12000),
-  /** Limits a new pentest starts with; each pentest can change its own. Unset fields use the engine's defaults. */
+  /** Limits and hunting defaults a new pentest starts with; each pentest can change its own. Unset fields use the engine's defaults. */
   pentestDefaults: z.object({
     minutes: z.number().min(10).max(480).optional(),
     usd: z.number().min(0.1).max(2000).optional(),
@@ -44,6 +44,20 @@ export const settingsSchema = z.object({
     /** No longer set from Settings; kept so earlier saved settings still load. */
     reconMinutes: z.number().min(0).max(60).optional(),
     poc: z.enum(["required", "attach", "off"]).optional(),
+    /** Opt-in isolated Caido proxy sidecar chained behind OpenHack's marked egress proxy. */
+    caidoEnabled: z.boolean().optional(),
+    /** Mount ~/.openhack/kb.db read-only into pentest runs (default true). */
+    kbEnabled: z.boolean().optional(),
+    /** Opt-in NotHoly CKE 2.0 MCP generic-topic enrichment during host KB sync. */
+    notholyCkeEnabled: z.boolean().optional(),
+    /** Human-gated exploration batches (5–20 slices with pause between batches). */
+    batchMode: z.boolean().optional(),
+    /** Default slices per exploration batch (5–20). */
+    batchSize: z.number().int().min(5).max(20).optional(),
+    /** Dedicated pre-exploitation JS analyst workers (0–4). */
+    dedicatedJsAnalysts: z.number().int().min(0).max(4).optional(),
+    /** Opt-in host-side Wayback CDX + JS-Diff temporal enrichment before recon. */
+    waybackDiff: z.boolean().optional(),
   }).strict().optional(),
   port: z.number().int().min(1).max(65535),
   /** Whether OpenHack checks GitHub for a newer version on its own. Unset means yes. */

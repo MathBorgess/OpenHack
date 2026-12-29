@@ -1,4 +1,5 @@
 import { Button } from "../components/controls/Button";
+import { Input } from "../components/controls/Input";
 import { NumberInput } from "../components/controls/NumberInput";
 import { Textarea } from "../components/controls/Textarea";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -20,11 +21,12 @@ import { OpenHackAccountSettings, useOpenHackAccount } from "../components/OpenH
 import { Checkbox } from "../components/controls/Checkbox";
 import { installUpdate, loadUpdate, useUpdate } from "../update";
 
-/** Settings tabs are routes: #/settings (Provider), #/settings/instructions, #/settings/workspace, #/settings/account. */
+/** Settings tabs are routes: #/settings (Provider), #/settings/instructions, #/settings/limits, #/settings/hunting, #/settings/workspace, #/settings/account. */
 export const SETTINGS_TABS = [
   ["provider", "Provider"],
   ["instructions", "System instructions"],
   ["limits", "Limits"],
+  ["hunting", "Hunting & KB"],
   ["workspace", "Workspace"],
   ["account", "OpenHack account"],
 ] as const;
@@ -180,6 +182,7 @@ export function SettingsPage({ tab: requested }: { tab?: string }) {
               {tab === "instructions" && <InstructionsTab settings={settings} onChange={(context) => setSettings({ ...settings, context })} onSave={(context) => void save({ context })} />}
 
               {tab === "limits" && <LimitsTab settings={settings} onChange={setSettings} onSave={save} />}
+              {tab === "hunting" && <HuntingKbTab settings={settings} onChange={setSettings} onSave={save} />}
               {tab === "workspace" && <WorkspaceTab settings={settings} />}
               {tab === "workspace" && <UpdatesCard settings={settings} onChange={setSettings} />}
               {tab === "account" && <OpenHackAccountSettings />}
@@ -320,6 +323,292 @@ function LimitsTab({ settings, onChange, onSave }: { settings: SettingsView; onC
           <LimitRow title="Max time" desc="The whole run: mapping, testing, and checking and proving findings. From 10 minutes to 8 hours." value={pentest.minutes} min={10} max={480} step={10} suffix="min" onSave={(minutes) => setPentest({ minutes })} />
           <LimitRow title="Max spend" desc="Model spend for the whole run. From $0.10 to $1,000." value={pentest.usd} min={0.1} max={1000} step={10} digits={2} suffix="USD" onSave={(usd) => setPentest({ usd })} />
           <LimitRow title="Max requests per second" desc="The most traffic sent to the target. From 0.1 to 100." value={pentest.maxRequestsPerSecond} min={0.1} max={100} step={1} digits={1} suffix="per second" onSave={(maxRequestsPerSecond) => setPentest({ maxRequestsPerSecond })} />
+        </div>
+      </section>
+    </>
+  );
+}
+
+interface KbStatusPayload {
+  stats: {
+    exists: boolean;
+    path: string;
+    totalEntries: number;
+    bySource: Record<string, number>;
+    kevCount: number;
+    cveCount: number;
+    stagingPending: number;
+    recentSyncs: Array<{ source: string; status: string; accepted: number; rejected: number; ignored: number; sha256?: string; scanned_at?: string }>;
+  };
+  notholyConfigured: boolean;
+}
+
+interface KbSyncResult {
+  source: string;
+  status: string;
+  accepted: number;
+  rejected: number;
+  ignored: number;
+  sha256?: string;
+  detail?: string;
+}
+
+interface KbSearchHit {
+  source: string;
+  id: string;
+  title: string;
+  description: string;
+  cwe?: string;
+  cve?: string;
+  domain?: string;
+  kev?: boolean;
+}
+
+function HuntingKbTab({
+  settings,
+  onChange,
+  onSave,
+}: {
+  settings: SettingsView;
+  onChange: (next: SettingsView) => void;
+  onSave: (patch: Record<string, unknown>) => Promise<void>;
+}) {
+  const defaults = settings.pentestDefaults ?? {};
+  const latest = useRef(settings);
+  latest.current = settings;
+  const setDefault = (patch: PentestDefaults) => {
+    const pentestDefaults = { ...latest.current.pentestDefaults, ...patch };
+    latest.current = { ...latest.current, pentestDefaults };
+    onChange(latest.current);
+    void onSave({ pentestDefaults });
+  };
+
+  const [kb, setKb] = useState<KbStatusPayload | null>(null);
+  const [kbError, setKbError] = useState<string | null>(null);
+  const [syncing, setSyncing] = useState(false);
+  const [syncResults, setSyncResults] = useState<KbSyncResult[]>([]);
+  const [query, setQuery] = useState("");
+  const [searching, setSearching] = useState(false);
+  const [hits, setHits] = useState<KbSearchHit[]>([]);
+
+  const loadKb = useCallback(async () => {
+    try {
+      const data = await request<KbStatusPayload>("/kb/status");
+      setKb(data);
+    } catch (failure) {
+      setKbError(errorMessage(failure));
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadKb();
+  }, [loadKb]);
+
+  async function runSync() {
+    setSyncing(true);
+    setKbError(null);
+    setSyncResults([]);
+    try {
+      const includeNotHolyCke = Boolean(defaults.notholyCkeEnabled);
+      const res = await request<{ results: KbSyncResult[]; stats: KbStatusPayload["stats"] }>("/kb/sync", {
+        method: "POST",
+        timeoutMs: 120_000,
+        body: JSON.stringify({
+          sources: ["bundled", "cisa_kev", "ghsa", "osv"],
+          includeNotHolyCke,
+        }),
+      });
+      setSyncResults(res.results ?? []);
+      setKb((cur) => (cur ? { ...cur, stats: res.stats } : { stats: res.stats, notholyConfigured: includeNotHolyCke }));
+    } catch (failure) {
+      setKbError(errorMessage(failure));
+    } finally {
+      setSyncing(false);
+    }
+  }
+
+  async function runSearch() {
+    const q = query.trim();
+    if (!q) return;
+    setSearching(true);
+    setKbError(null);
+    try {
+      const res = await request<{ hits: KbSearchHit[] }>(`/kb/search?q=${encodeURIComponent(q)}&limit=8`);
+      setHits(res.hits ?? []);
+    } catch (failure) {
+      setKbError(errorMessage(failure));
+    } finally {
+      setSearching(false);
+    }
+  }
+
+  return (
+    <>
+      <section className="settings-card">
+        <div className="settings-card-header">
+          <div>
+            <h2>OpenHack Knowledge Base (SQLite FTS5) &amp; NotHoly CKE 2.0 MCP</h2>
+            <p>
+              Local offline vulnerability database mounted read-only into pentest containers (CWE, OWASP WSTG,
+              MITRE ATT&amp;CK, Business-Logic Invariants, CISA KEV, GHSA, OSV, and optional NotHoly CKE 2.0 MCP).
+            </p>
+          </div>
+          <Button className="button primary" disabled={syncing} onClick={() => void runSync()}>
+            {syncing ? <Spinner size={12} /> : <RefreshCw size={12} />}
+            {syncing ? "Syncing KB…" : "Sync KB now"}
+          </Button>
+        </div>
+        <div className="settings-rows">
+          <div className="settings-row">
+            <div className="settings-row-text">
+              <label className="settings-row-title" htmlFor="settings-kb-enabled">Enable OpenHack Knowledge Base (`kb.db`)</label>
+              <span className="settings-row-desc">
+                {kb?.stats.exists
+                  ? `${kb.stats.totalEntries.toLocaleString()} entries indexed (${kb.stats.cveCount} CVEs, ${kb.stats.kevCount} CISA KEV, staging ${kb.stats.stagingPending}). Path: ${kb.stats.path}`
+                  : "Not synced yet. Click Sync KB now to build ~/.openhack/kb.db on this host."}
+              </span>
+              {kb?.stats.exists && Object.keys(kb.stats.bySource).length > 0 && (
+                <span className="settings-row-desc">
+                  Sources: {Object.entries(kb.stats.bySource).map(([k, v]) => `${k}: ${v}`).join(" · ")}
+                </span>
+              )}
+            </div>
+            <Checkbox
+              id="settings-kb-enabled"
+              checked={defaults.kbEnabled !== false}
+              onCheckedChange={(checked) => setDefault({ kbEnabled: checked })}
+            />
+          </div>
+
+          <div className="settings-row">
+            <div className="settings-row-text">
+              <label className="settings-row-title" htmlFor="settings-notholy-cke">Enable NotHoly CKE 2.0 MCP on KB sync</label>
+              <span className="settings-row-desc">
+                Queries https://api.notholy.com/mcp on the host using generic vulnerability/domain topics only (never target URLs, cookies, source code, or findings).
+                {kb ? (kb.notholyConfigured ? " NotHoly API key detected." : " Configure a NotHoly API key in Settings → Provider first.") : ""}
+              </span>
+            </div>
+            <Checkbox
+              id="settings-notholy-cke"
+              checked={Boolean(defaults.notholyCkeEnabled)}
+              onCheckedChange={(checked) => setDefault({ notholyCkeEnabled: checked })}
+            />
+          </div>
+        </div>
+
+        {syncResults.length > 0 && (
+          <div className="settings-block" style={{ marginTop: 10 }}>
+            <strong style={{ fontSize: 12 }}>Last sync hygiene report</strong>
+            <ul style={{ margin: "6px 0 0", paddingLeft: 18, fontSize: 12 }}>
+              {syncResults.map((r) => (
+                <li key={r.source}>
+                  <code>{r.source}</code> — {r.status} (accepted {r.accepted} / rejected {r.rejected} / ignored {r.ignored}
+                  {r.sha256 ? ` · scan ${r.sha256}` : ""}
+                  {r.detail ? ` · ${r.detail}` : ""})
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        <div className="settings-block" style={{ marginTop: 12 }}>
+          <div style={{ display: "flex", gap: 8 }}>
+            <Input
+              aria-label="Search local knowledge base"
+              placeholder="Search local KB (e.g. concurrent playback, CWE-639, Next.js middleware, OAuth)…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void runSearch(); } }}
+            />
+            <Button className="button" disabled={searching || !query.trim()} onClick={() => void runSearch()}>
+              {searching ? "Searching…" : "Search KB"}
+            </Button>
+          </div>
+          {hits.length > 0 && (
+            <ul style={{ margin: "8px 0 0", paddingLeft: 18, fontSize: 12 }}>
+              {hits.map((h) => (
+                <li key={`${h.source}:${h.id}`} style={{ marginBottom: 4 }}>
+                  <strong>[{h.source}{h.kev ? " · KEV" : ""}{h.cwe ? ` · ${h.cwe}` : ""}] {h.id}</strong>: {h.title}
+                  <div className="muted">{h.description}</div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+        <ErrorBanner message={kbError} />
+      </section>
+
+      <section className="settings-card">
+        <div className="settings-card-header">
+          <div>
+            <h2>Caido Proxy &amp; Hunting Workflow Defaults</h2>
+            <p>Applied by default to new Burst Cognition pentests (can be customized per pentest in its Settings tab).</p>
+          </div>
+        </div>
+        <div className="settings-rows">
+          <div className="settings-row">
+            <div className="settings-row-text">
+              <label className="settings-row-title" htmlFor="settings-caido-enabled">Enable isolated Caido sidecar (`caido/caido:latest`)</label>
+              <span className="settings-row-desc">
+                Starts a job-scoped headless Caido proxy chained strictly behind OpenHack's marked TLS egress proxy (`proxy:3129`), unlocking `caido_history` and `caido_replay` plus automatic browser traffic capture.
+              </span>
+            </div>
+            <Checkbox
+              id="settings-caido-enabled"
+              checked={Boolean(defaults.caidoEnabled)}
+              onCheckedChange={(checked) => setDefault({ caidoEnabled: checked })}
+            />
+          </div>
+
+          <div className="settings-row">
+            <div className="settings-row-text">
+              <label className="settings-row-title" htmlFor="settings-wayback-diff">Pre-recon Wayback CDX + JS-Diff (Past vs Present)</label>
+              <span className="settings-row-desc">
+                Compares prior-run recon and passive Internet Archive Wayback CDX / JS snapshots against current assets before exploration to highlight added, changed, and removed JS routes.
+              </span>
+            </div>
+            <Checkbox
+              id="settings-wayback-diff"
+              checked={Boolean(defaults.waybackDiff)}
+              onCheckedChange={(checked) => setDefault({ waybackDiff: checked })}
+            />
+          </div>
+
+          <div className="settings-row">
+            <div className="settings-row-text">
+              <label className="settings-row-title" htmlFor="settings-batch-mode">Human-gated exploration batches (lock &amp; wait between batches)</label>
+              <span className="settings-row-desc">
+                Slices discovered surface into focused batches of 5–20 targets, runs dedicated JS analysts first, and pauses after each batch until you approve the next batch via consent dialog.
+              </span>
+            </div>
+            <Checkbox
+              id="settings-batch-mode"
+              checked={Boolean(defaults.batchMode)}
+              onCheckedChange={(checked) => setDefault({ batchMode: checked })}
+            />
+          </div>
+
+          <LimitRow
+            title="Default batch size (vertentes)"
+            desc="How many focused routes/invariants each exploration batch contains (5–20)."
+            value={defaults.batchSize ?? 10}
+            min={5}
+            max={20}
+            step={1}
+            suffix="slices"
+            onSave={(batchSize) => setDefault({ batchSize })}
+          />
+
+          <LimitRow
+            title="Dedicated JS-diff analysts"
+            desc="Number of analyst workers dedicated to reading old vs new JS bundles before deep exploitation (0–4)."
+            value={defaults.dedicatedJsAnalysts ?? 2}
+            min={0}
+            max={4}
+            step={1}
+            suffix="analysts"
+            onSave={(dedicatedJsAnalysts) => setDefault({ dedicatedJsAnalysts })}
+          />
         </div>
       </section>
     </>

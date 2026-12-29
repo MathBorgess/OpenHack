@@ -1,9 +1,11 @@
 import { existsSync } from "node:fs";
-import { extname, resolve } from "node:path";
+import { extname, join, resolve } from "node:path";
 import { z } from "zod";
 import type { LocalWorkspace } from "../core/workspace";
 import type { LocalPentests } from "../harnesses/pentest/pentests";
-import type { CredentialProvider } from "../core/credentials";
+import { readCredentials, type CredentialProvider } from "../core/credentials";
+import { defaultKbPath, kbStats, searchKb, syncKb } from "../core/kb";
+import { engineRoot as findEngineRoot } from "../harnesses/pentest/engine";
 import { AccountError, type OpenHackAccount } from "../core/account";
 import { KeyRejectedError } from "../providers/models";
 import type { ProviderId, ProviderRef } from "../shared/providers";
@@ -102,6 +104,7 @@ const hitlCommandSchema = z.object({
     "steer", "kill", "resume", "message", "approve_allowlist", "reject_allowlist",
     "gate_explore", "gate_deny", "gate_chaining", "gate_suggest", "gate_proceed", "gate_rerun_recon",
     "provide_otp", "request_login", "provide_session", "extend_time", "answer_operator_check", "update_invariant",
+    "batch_approve", "batch_finish",
   ]),
   intent: z.string().trim().min(1).max(200).optional(),
   focus: z.string().trim().max(500).optional(),
@@ -139,6 +142,9 @@ const hitlCommandSchema = z.object({
   property: z.string().trim().min(1).max(400).optional(),
   cwe: z.string().trim().min(1).max(24).optional(),
   routes: z.array(z.string().trim().min(1).max(160)).max(10).optional(),
+  // batch_approve / batch_finish: human-gated exploration batch controls.
+  batchId: z.string().trim().min(1).max(100).optional(),
+  selectedIds: z.array(z.string().trim().min(1).max(200)).max(20).optional(),
   confirmed: z.boolean(),
 }).strict().superRefine((data, ctx) => {
   if (!HITL_CONSENT_EXEMPT.has(data.action) && data.confirmed !== true) {
@@ -176,7 +182,16 @@ const hitlCommandSchema = z.object({
   if (data.action === "extend_time" && data.minutes === undefined) {
     ctx.addIssue({ code: "custom", path: ["minutes"], message: "minutes is required for extend_time." });
   }
+  if (data.action === "batch_approve" && !data.batchId) {
+    ctx.addIssue({ code: "custom", path: ["batchId"], message: "batchId is required for batch_approve." });
+  }
 });
+
+const kbSyncSchema = z.object({
+  sources: z.array(z.enum(["bundled", "cisa_kev", "ghsa", "osv", "notholy_cke", "all"])).max(8).optional(),
+  includeNotHolyCke: z.boolean().optional(),
+  topics: z.array(z.string().trim().min(2).max(160)).max(6).optional(),
+}).strict();
 
 async function body(request: Request): Promise<unknown> {
   const error = mutationRequestError(request);
@@ -532,6 +547,44 @@ export function startDashboard(options: DashboardOptions): Bun.Server<void> {
           if (method === "GET") return json({ settings: await workspace.getSettings() });
           if (method === "PATCH") return json({ settings: await workspace.updateSettings(settingsPatchSchema.parse(await body(request))) });
           throw new HttpError(405, "Method not allowed.");
+        }
+        if (path === "/api/kb/status") {
+          if (method !== "GET") throw new HttpError(405, "Method not allowed.");
+          const settings = await workspace.getSettings();
+          const creds = await readCredentials(settings.home).catch(() => ({}));
+          return json({
+            stats: kbStats(defaultKbPath(settings.home)),
+            notholyConfigured: Boolean((creds as Record<string, string | undefined>).notholy || process.env.NOTHOLY_API_KEY),
+          });
+        }
+        if (path === "/api/kb/sync") {
+          if (method !== "POST") throw new HttpError(405, "Method not allowed.");
+          const parsed = kbSyncSchema.parse(await body(request));
+          const settings = await workspace.getSettings();
+          const dbPath = defaultKbPath(settings.home);
+          const engineDir = findEngineRoot();
+          const knowledgeDataDir = engineDir ? join(engineDir, "src", "ph4", "assets", "artex", "knowledge", "data") : "";
+          const sources = [...(parsed.sources ?? ["bundled", "cisa_kev", "ghsa", "osv"])];
+          if (parsed.includeNotHolyCke && !sources.includes("notholy_cke")) sources.push("notholy_cke");
+          const creds = sources.includes("notholy_cke") ? await readCredentials(settings.home).catch(() => ({})) : {};
+          const notholyApiKey = (creds as Record<string, string | undefined>).notholy ?? process.env.NOTHOLY_API_KEY;
+          server.timeout(request, 0);
+          const results = await syncKb(dbPath, {
+            knowledgeDataDir,
+            sources,
+            notholyApiKey,
+            topics: parsed.topics,
+          });
+          return json({ results, stats: kbStats(dbPath) });
+        }
+        if (path === "/api/kb/search") {
+          if (method !== "GET") throw new HttpError(405, "Method not allowed.");
+          const settings = await workspace.getSettings();
+          const q = (url.searchParams.get("q") ?? "").trim().slice(0, 200);
+          const source = (url.searchParams.get("source") ?? "").trim().slice(0, 40) || undefined;
+          const domain = (url.searchParams.get("domain") ?? "").trim().slice(0, 60) || undefined;
+          const limit = Math.max(1, Math.min(20, Number(url.searchParams.get("limit") ?? "8") || 8));
+          return json({ hits: searchKb(defaultKbPath(settings.home), q, { source, domain, limit }) });
         }
         if (path === "/api/providers/refresh") {
           if (method !== "POST") throw new HttpError(405, "Method not allowed.");
