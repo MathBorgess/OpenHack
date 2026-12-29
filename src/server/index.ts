@@ -101,7 +101,7 @@ const hitlCommandSchema = z.object({
   action: z.enum([
     "steer", "kill", "resume", "message", "approve_allowlist", "reject_allowlist",
     "gate_explore", "gate_deny", "gate_chaining", "gate_suggest", "gate_proceed", "gate_rerun_recon",
-    "provide_otp", "request_login", "provide_session",
+    "provide_otp", "request_login", "provide_session", "extend_time",
   ]),
   intent: z.string().trim().min(1).max(200).optional(),
   focus: z.string().trim().max(500).optional(),
@@ -126,6 +126,8 @@ const hitlCommandSchema = z.object({
     (value) => !value.includes("\0") && value.trim().length > 0,
     "rawRequest must be a non-empty HTTP request without NUL bytes.",
   ).optional(),
+  // extend_time: consented minutes added to an active run's wall-clock budget.
+  minutes: z.number().int().min(5).max(240).optional(),
   confirmed: z.boolean(),
 }).strict().superRefine((data, ctx) => {
   if (!HITL_CONSENT_EXEMPT.has(data.action) && data.confirmed !== true) {
@@ -159,6 +161,9 @@ const hitlCommandSchema = z.object({
   }
   if (data.action === "provide_session" && !data.rawRequest) {
     ctx.addIssue({ code: "custom", path: ["rawRequest"], message: "rawRequest is required for provide_session." });
+  }
+  if (data.action === "extend_time" && data.minutes === undefined) {
+    ctx.addIssue({ code: "custom", path: ["minutes"], message: "minutes is required for extend_time." });
   }
 });
 

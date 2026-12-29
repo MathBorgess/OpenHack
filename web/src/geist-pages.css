@@ -422,3 +422,47 @@
 @media (prefers-reduced-motion: reduce) {
   .status-mark.tone-running { animation: none; }
 }
+
+/* One project: Overview, Scans and Settings share the list pages' edges. */
+.project-page .scan-bar {
+  padding: 20px 32px 16px;
+}
+.project-page .scan-bar-meta {
+  min-width: 0;
+}
+.project-page .scan-bar-meta code {
+  min-width: 0;
+}
+.project-page .scan-bar-meta .mono-value {
+  flex-shrink: 0;
+}
+.project-page .toolbar {
+  padding-top: 24px;
+}
+.project-page .project-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding-top: 24px;
+}
+.project-page .dash-content {
+  max-width: none;
+}
+.project-page .view-tabs {
+  padding-inline: 32px;
+  flex-shrink: 0;
+}
+.project-page .settings-cards {
+  max-width: none;
+}
+.project-page .posture-sub .status {
+  font-size: 14px;
+}
+@media (max-width: 760px) {
+  .project-page .scan-bar {
+    padding: 16px;
+  }
+  .project-page .view-tabs {
+    padding-inline: 16px;
+  }
+}

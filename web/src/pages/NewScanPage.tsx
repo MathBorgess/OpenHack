@@ -9,7 +9,7 @@ import { FolderPicker } from "../components/FolderPicker";
 import { ArrowLeft, Folder, Play } from "../components/nucleo-icons";
 import { ProviderMark } from "../components/provider-icons";
 import { ErrorBanner, relative } from "../components/ui";
-import { projectOptions } from "../project-options";
+import { projectOptions, projectHash } from "../project-options";
 import { hashParts } from "../url-state";
 import { useRequestGate } from "../use-request-gate";
 import "./settings.css";
@@ -21,23 +21,33 @@ const OTHER = "";
  * The Run a scan page's address. `path`, `provider` and `model` prefill it:
  * a project's folder, or a whole earlier scan to run again.
  */
-export function newScanHash(prefill: { path?: string; provider?: string; model?: string; again?: boolean } = {}) {
+export function newScanHash(prefill: { path?: string; provider?: string; model?: string; again?: boolean; unavailableModel?: boolean } = {}, slug?: string) {
   const params = new URLSearchParams();
-  if (prefill.path) params.set("path", prefill.path);
+  if (prefill.path && !slug) params.set("path", prefill.path);
   if (prefill.provider) params.set("provider", prefill.provider);
   if (prefill.model) params.set("model", prefill.model);
   if (prefill.again) params.set("again", "1");
+  if (prefill.unavailableModel) params.set("unavailableModel", "1");
   const query = params.toString();
-  return `#/scans/new${query ? `?${query}` : ""}`;
+  return `${slug ? projectHash(slug, "scans", "new") : "#/scans/new"}${query ? `?${query}` : ""}`;
 }
-export const openNewScan = (prefill?: Parameters<typeof newScanHash>[0]) => { window.location.hash = newScanHash(prefill).slice(1); };
+export const openNewScan = (prefill?: Parameters<typeof newScanHash>[0], slug?: string) => { window.location.hash = newScanHash(prefill, slug).slice(1); };
+/** Whether a scan failed because its Together AI model is no longer available (HTTP 404). */
+export const unavailableTogetherModel = (scan: Report) => !!scan.error?.startsWith("Together AI HTTP 404.");
+/** Run an earlier scan again, prefilling its folder, provider and model; a model Together no longer serves is cleared. */
+export const openScanAgain = (scan: Report, slug?: string) => {
+  const unavailableModel = unavailableTogetherModel(scan);
+  openNewScan({ path: scan.root, provider: scan.provider, model: unavailableModel ? undefined : scan.model, again: true, unavailableModel }, slug);
+};
 
 /**
  * Run a scan, as a page: choose a project scanned before or another folder,
  * and the provider and model to scan it with.
  */
-export function NewScanPage({ scans, onStarted, onCancel }: {
+export function NewScanPage({ scans, project, onStarted, onCancel }: {
   scans: Report[];
+  /** Set when opened from a project: that project's folder is scanned, so there is no folder to choose. */
+  project?: { slug: string; name: string; root: string };
   onStarted: (scan: ScanResponse["scan"]) => void;
   onCancel: () => void;
 }) {
@@ -46,7 +56,7 @@ export function NewScanPage({ scans, onStarted, onCancel }: {
   // Read once: what the link that opened this page asked to prefill.
   const [prefill] = useState(() => {
     const { params } = hashParts();
-    return { path: params.get("path") ?? "", provider: (params.get("provider") ?? undefined) as ProviderRef | undefined, model: params.get("model") ?? undefined, again: params.get("again") === "1" };
+    return { path: params.get("path") ?? "", provider: (params.get("provider") ?? undefined) as ProviderRef | undefined, model: params.get("model") ?? undefined, again: params.get("again") === "1", unavailableModel: params.get("unavailableModel") === "1" };
   });
   // Projects scanned before, most recently scanned first.
   const projects = projectOptions(scans).map((option) => {
@@ -60,7 +70,7 @@ export function NewScanPage({ scans, onStarted, onCancel }: {
   const [path, setPath] = useState(prefill.path);
   // A prefilled folder that is a known project selects it; before the scans load it shows as another folder.
   const selected = choice === undefined ? (projects.length ? undefined : OTHER) : choice !== OTHER && known(choice) ? choice : OTHER;
-  const target = (selected === OTHER ? path : selected ?? "").trim();
+  const target = project ? project.root : (selected === OTHER ? path : selected ?? "").trim();
 
   const [settings, setSettings] = useState<SettingsResponse["settings"]>();
   const [busy, setBusy] = useState(false);
@@ -76,7 +86,7 @@ export function NewScanPage({ scans, onStarted, onCancel }: {
   const prefillReady = !!prefill.provider && readyProviders.includes(prefill.provider);
   const chosen = provider ?? (settings ? (prefillReady ? prefill.provider : readyProviders.includes(settings.provider as ProviderRef) ? (settings.provider as ProviderRef) : readyProviders[0] ?? (settings.provider as ProviderRef)) : undefined);
   const savedModel = (ref: ProviderRef) => settings?.models?.[ref] ?? (ref === settings?.provider ? settings?.model : undefined);
-  const chosenModel = model || (chosen ? (prefillReady && chosen === prefill.provider && prefill.model ? prefill.model : savedModel(chosen) ?? models[chosen]?.[0]?.id ?? "") : "");
+  const chosenModel = model || (chosen ? (prefillReady && chosen === prefill.provider && prefill.unavailableModel ? models[chosen]?.[0]?.id ?? "" : prefillReady && chosen === prefill.provider && prefill.model ? prefill.model : savedModel(chosen) ?? models[chosen]?.[0]?.id ?? "") : "");
   const providerName = settings && chosen ? providerLabel(chosen, settings.customEndpoints) : "";
   const providerStatus = settings?.providers.find((item) => item.id === chosen);
   useEffect(() => {
@@ -198,10 +208,12 @@ export function NewScanPage({ scans, onStarted, onCancel }: {
             <div className="settings-card-header">
               <div>
                 <h2>Project</h2>
-                <p>{projects.length ? "Choose a project you have scanned before, or another folder. It's scanned on this machine." : "Choose the folder to scan. It's scanned on this machine."}</p>
+                <p>{project ? "This project's folder, scanned on this machine." : projects.length ? "Choose a project you have scanned before, or another folder. It's scanned on this machine." : "Choose the folder to scan. It's scanned on this machine."}</p>
               </div>
             </div>
-            {projects.length ? (
+            {project ? (
+              <p className="new-scan-project-path"><code>{project.root}</code></p>
+            ) : projects.length ? (
               <RadioGroup className="new-scan-projects" aria-label="Project" value={selected ?? null} disabled={busy} onValueChange={(value) => { setChoice(String(value)); setError(null); }}>
                 {projects.map((project) => (
                   <label key={project.root} className="new-scan-project" data-selected={selected === project.root ? "true" : undefined}>
@@ -266,11 +278,14 @@ export function NewScanPage({ scans, onStarted, onCancel }: {
                 {providerName} isn't ready: {providerStatus.detail} <a href="#/settings">Open Settings</a>
               </p>
             )}
+            {prefill.unavailableModel && !model && (
+              <p className="helper new-scan-warning" role="status">The previous model returned HTTP 404. Choose a currently available model for this new scan.</p>
+            )}
           </section>
           <ErrorBanner id="new-scan-error" message={error} />
           <div className="settings-section-actions">
             <Button type="button" className="button" onClick={onCancel} disabled={busy}>Cancel</Button>
-            <Button type="submit" className="button primary" disabled={busy || choosing || !settings || !target}>
+            <Button type="submit" className="button primary" disabled={busy || choosing || !settings || !target || (prefill.unavailableModel && !chosenModel)}>
               <Play size={12} />
               {busy ? "Starting…" : "Run scan"}
             </Button>
