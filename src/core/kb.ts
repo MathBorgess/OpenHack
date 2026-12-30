@@ -17,6 +17,7 @@ import { dirname, join } from "node:path";
 
 export type KbSource =
   | "cwe"
+  | "capec"
   | "wstg"
   | "attack"
   | "business_logic"
@@ -26,6 +27,13 @@ export type KbSource =
   | "nvd"
   | "google_vrp"
   | "notholy_cke";
+
+export interface KbRelationEdge {
+  src_id?: string;
+  dst_id: string;
+  relation: string;
+  source?: string;
+}
 
 export interface RawKbEntry {
   source: KbSource | string;
@@ -51,6 +59,7 @@ export interface RawKbEntry {
   epss?: number | string | null;
   epss_date?: string;
   references?: string[];
+  relations?: KbRelationEdge[];
   source_url?: string;
   url?: string;
   retrieved_at?: string;
@@ -109,9 +118,35 @@ export interface KbSearchResult {
 }
 
 const ALLOWED_SOURCES = new Set<string>([
-  "cwe", "wstg", "attack", "business_logic",
+  "cwe", "capec", "wstg", "attack", "business_logic",
   "cisa_kev", "osv", "ghsa", "nvd", "google_vrp", "notholy_cke",
 ]);
+
+const BUNDLED_CWE_WSTG_EDGES: readonly [string, readonly string[]][] = [
+  ["CWE-639", ["WSTG-ATHZ-04", "WSTG-APIT-02", "WSTG-ATHZ-02"]],
+  ["CWE-862", ["WSTG-ATHZ-02", "WSTG-ATHZ-03", "WSTG-APIT-02"]],
+  ["CWE-863", ["WSTG-ATHZ-02", "WSTG-ATHZ-03", "WSTG-ATHZ-04"]],
+  ["CWE-285", ["WSTG-ATHZ-02", "WSTG-ATHZ-03"]],
+  ["CWE-287", ["WSTG-ATHN-04", "WSTG-ATHN-05", "WSTG-SESS-01"]],
+  ["CWE-288", ["WSTG-ATHN-04", "WSTG-ATHN-09", "WSTG-BUSL-06"]],
+  ["CWE-306", ["WSTG-ATHN-04", "WSTG-APIT-01", "WSTG-ATHZ-02"]],
+  ["CWE-347", ["WSTG-SESS-10", "WSTG-ATHN-04"]],
+  ["CWE-89", ["WSTG-INPV-05"]],
+  ["CWE-78", ["WSTG-INPV-12"]],
+  ["CWE-94", ["WSTG-INPV-11", "WSTG-INPV-18"]],
+  ["CWE-1336", ["WSTG-INPV-18"]],
+  ["CWE-918", ["WSTG-INPV-19"]],
+  ["CWE-79", ["WSTG-INPV-01", "WSTG-INPV-02", "WSTG-CLNT-01"]],
+  ["CWE-942", ["WSTG-CLNT-07"]],
+  ["CWE-434", ["WSTG-BUSL-08", "WSTG-BUSL-09"]],
+  ["CWE-22", ["WSTG-ATHZ-01"]],
+  ["CWE-552", ["WSTG-CONF-04", "WSTG-CONF-05", "WSTG-ATHZ-01"]],
+  ["CWE-502", ["WSTG-INPV-11"]],
+  ["CWE-362", ["WSTG-BUSL-01", "WSTG-BUSL-04"]],
+  ["CWE-840", ["WSTG-BUSL-01", "WSTG-BUSL-05", "WSTG-BUSL-06"]],
+  ["CWE-444", ["WSTG-INPV-15"]],
+  ["CWE-601", ["WSTG-CLNT-04"]],
+];
 
 const FORBIDDEN_SECRET_RE =
   /(?:AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|sk_live_[A-Za-z0-9]{16,}|xox[baprs]-[A-Za-z0-9-]{10,})/;
@@ -374,7 +409,7 @@ export function stageAndPromote(db: Database, source: string, rawEntries: RawKbE
   let ignored = 0;
   const reasons: Record<string, number> = {};
   const batchHash = createHash("sha256");
-  const staged: NormalizedKbEntry[] = [];
+  const staged: { entry: NormalizedKbEntry; relations: KbRelationEdge[] }[] = [];
   const seen = new Set<string>();
 
   for (const raw of rawEntries) {
@@ -390,7 +425,10 @@ export function stageAndPromote(db: Database, source: string, rawEntries: RawKbE
       continue;
     }
     seen.add(entry.id);
-    staged.push(entry);
+    const rels = Array.isArray(raw.relations)
+      ? raw.relations.filter(r => r && typeof r.dst_id === "string" && r.dst_id.trim() && typeof r.relation === "string" && r.relation.trim())
+      : [];
+    staged.push({ entry, relations: rels });
     batchHash.update(entry.sha256);
   }
 
@@ -425,13 +463,40 @@ export function stageAndPromote(db: Database, source: string, rawEntries: RawKbE
   const digest = batchHash.digest("hex").slice(0, 12);
   const status: SyncSourceResult["status"] = rejected === 0 ? "watch_ok" : "watch_ok_partial";
 
+  const writeRelations = (item: NormalizedKbEntry, extraRels: KbRelationEdge[]) => {
+    for (const cweTok of item.cwe_ids.split(",").map(s => s.trim().toUpperCase()).filter(Boolean)) {
+      if (!cweTok.startsWith("CWE-")) continue;
+      if (item.source === "capec") {
+        insertRel.run(`cwe:${cweTok}`, item.id, "enables_attack_pattern", "capec");
+      } else if (item.id !== `cwe:${cweTok}`) {
+        insertRel.run(item.id, `cwe:${cweTok}`, "has_weakness", item.source);
+      }
+    }
+    for (const cveTok of item.cve_ids.split(",").map(s => s.trim().toUpperCase()).filter(Boolean)) {
+      if (item.external_id.toUpperCase() !== cveTok) {
+        insertRel.run(item.id, `cve:${cveTok}`, "references_cve", item.source);
+      }
+    }
+    for (const rel of extraRels) {
+      const srcId = (rel.src_id?.trim() || item.id).slice(0, 160);
+      const dstId = rel.dst_id.trim().slice(0, 160);
+      const relType = rel.relation.trim().slice(0, 60);
+      const relSrc = (rel.source?.trim() || item.source).slice(0, 60);
+      if (srcId && dstId && relType && srcId !== dstId) {
+        insertRel.run(srcId, dstId, relType, relSrc);
+      }
+    }
+  };
+
   const tx = db.transaction(() => {
-    for (const item of staged) {
+    for (const { entry: item } of staged) {
       insertStage.run(item.id, item.source, JSON.stringify(item), item.sha256, now);
     }
-    for (const item of staged) {
+    for (const { entry: item, relations: extraRels } of staged) {
       const prev = selectPrev.get(item.id) as { sha256: string } | null;
       if (prev && prev.sha256 === item.sha256) {
+        // Idempotent backfill of typed kb_relations on pre-existing kb.db files.
+        writeRelations(item, extraRels);
         ignored++;
         continue;
       }
@@ -441,12 +506,7 @@ export function stageAndPromote(db: Database, source: string, rawEntries: RawKbE
         item.domain, item.severity, item.cvss, item.kev, item.epss, item.epss_date, item.references_json,
         item.source_url, item.retrieved_at, item.sha256,
       );
-      for (const cweTok of item.cwe_ids.split(",").map(s => s.trim().toUpperCase()).filter(Boolean)) {
-        if (item.id !== `cwe:${cweTok}`) insertRel.run(item.id, `cwe:${cweTok}`, "maps_to_cwe", item.source);
-      }
-      for (const cveTok of item.cve_ids.split(",").map(s => s.trim().toUpperCase()).filter(Boolean)) {
-        if (item.external_id.toUpperCase() !== cveTok) insertRel.run(item.id, `cve:${cveTok}`, "references_cve", item.source);
-      }
+      writeRelations(item, extraRels);
       deleteFts.run(item.id);
       insertFts.run(
         item.id, item.source, item.external_id, item.title, item.summary, item.body,
@@ -464,28 +524,64 @@ export function stageAndPromote(db: Database, source: string, rawEntries: RawKbE
 
 export function seedBundledKb(db: Database, knowledgeDataDir: string): SyncSourceResult[] {
   const results: SyncSourceResult[] = [];
-  for (const src of ["cwe", "wstg", "attack"] as const) {
+  for (const src of ["cwe", "capec", "wstg", "attack"] as const) {
     const filePath = join(knowledgeDataDir, `${src}.json`);
     if (!existsSync(filePath)) continue;
     const payload = JSON.parse(readFileSync(filePath, "utf8")) as { retrieved_at?: string; entries?: Record<string, unknown>[] };
-    const entries: RawKbEntry[] = (payload.entries ?? []).map((e) => ({
-      source: src,
-      kind: src,
-      external_id: String(e.id ?? ""),
-      title: String(e.name ?? e.id ?? ""),
-      summary: String(e.description ?? "").slice(0, 1000),
-      body: Array.isArray(e.tactics)
-        ? e.tactics.map(String).join(" ")
-        : Array.isArray(e.category)
-          ? e.category.map(String).join(" ")
-          : String(e.category ?? e.section ?? ""),
-      cwe_ids: src === "cwe" ? String(e.id ?? "") : "",
-      source_url: String(e.url ?? ""),
-      retrieved_at: String(payload.retrieved_at ?? utcNow()),
-    }));
+    const entries: RawKbEntry[] = (payload.entries ?? []).map((e) => {
+      const extId = String(e.id ?? "").trim();
+      const relatedCwes = Array.isArray(e.related_cwes)
+        ? e.related_cwes.map(x => String(x).trim().toUpperCase()).filter(c => c.startsWith("CWE-"))
+        : [];
+      const attackIds = Array.isArray(e.attack_ids)
+        ? e.attack_ids.map(x => String(x).trim().toUpperCase()).filter(a => /^T\d{4}/.test(a))
+        : [];
+      const capecRelations: KbRelationEdge[] = src === "capec"
+        ? [
+          ...relatedCwes.map(cwe => ({ src_id: `cwe:${cwe}`, dst_id: `capec:${extId}`, relation: "enables_attack_pattern", source: "capec" })),
+          ...attackIds.map(att => ({ src_id: `capec:${extId}`, dst_id: `attack:${att}`, relation: "maps_to_attack", source: "capec" })),
+        ]
+        : [];
+      const bodyParts = src === "capec"
+        ? [
+          Array.isArray(e.domains) && e.domains.length ? `Domains: ${e.domains.map(String).join(", ")}` : "",
+          relatedCwes.length ? `Weaknesses: ${relatedCwes.join(", ")}` : "",
+          attackIds.length ? `ATT&CK: ${attackIds.join(", ")}` : "",
+        ].filter(Boolean).join(" | ")
+        : Array.isArray(e.tactics)
+          ? e.tactics.map(String).join(" ")
+          : Array.isArray(e.category)
+            ? e.category.map(String).join(" ")
+            : String(e.category ?? e.section ?? "");
+      return {
+        source: src,
+        kind: src,
+        external_id: extId,
+        title: String(e.name ?? extId),
+        summary: String(e.description ?? "").slice(0, 1000),
+        body: bodyParts,
+        cwe_ids: src === "cwe" ? extId : relatedCwes,
+        severity: String(e.severity ?? "").toLowerCase(),
+        relations: capecRelations,
+        source_url: String(e.url ?? ""),
+        retrieved_at: String(payload.retrieved_at ?? utcNow()),
+      };
+    });
     results.push(stageAndPromote(db, src, entries));
   }
   results.push(stageAndPromote(db, "business_logic", BUNDLED_BUSINESS_LOGIC));
+  // Seed curated CWE -> OWASP WSTG test checklist edges idempotently.
+  const insertRel = db.prepare(
+    "INSERT OR IGNORE INTO kb_relations (src_id, dst_id, relation, source) VALUES (?, ?, ?, ?)",
+  );
+  const txRel = db.transaction(() => {
+    for (const [cweId, wstgs] of BUNDLED_CWE_WSTG_EDGES) {
+      for (const wstgId of wstgs) {
+        insertRel.run(`cwe:${cweId}`, `wstg:${wstgId}`, "tested_by_wstg", "wstg");
+      }
+    }
+  });
+  txRel();
   return results;
 }
 
@@ -655,6 +751,7 @@ export async function fetchNotHolyCkeEntries(
   const listed = await rpc(2, "tools/list", {});
   const tools = Array.isArray(listed.result?.tools) ? (listed.result.tools as { name?: string }[]).map(t => String(t.name ?? "")) : [];
   const ckeTool = tools.find(t => t === "cke_search") ?? tools.find(t => /cke_search/i.test(t));
+  const ckeRelatedTool = tools.find(t => t === "cke_related") ?? tools.find(t => /cke_related/i.test(t));
   const vulnSearchTool = tools.find(t => t === "vuln_search") ?? tools.find(t => /vuln_search/i.test(t));
   if (!ckeTool && !vulnSearchTool) return [];
 
@@ -748,6 +845,61 @@ export async function fetchNotHolyCkeEntries(
           retrieved_at: String(r.published ?? utcNow()),
           source_url: id.toUpperCase().startsWith("CVE-") ? `https://nvd.nist.gov/vuln/detail/${encodeURIComponent(id)}` : "",
         });
+      }
+    }
+  }
+  if (ckeRelatedTool && entries.length) {
+    // Enrich synced generic public CVE/CWE entries with explicit graph relations returned by NotHoly CKE 2.0 `cke_related`.
+    const seeds: { id: string; entry: RawKbEntry }[] = [];
+    const seenSeed = new Set<string>();
+    for (const ent of entries) {
+      const ext = String(ent.external_id ?? "").trim().toUpperCase();
+      const candidate = ext.startsWith("CVE-") || ext.startsWith("CWE-")
+        ? ext
+        : String(Array.isArray(ent.cve_ids) ? ent.cve_ids[0] ?? "" : ent.cve_ids ?? "").split(",")[0]?.trim().toUpperCase() ?? "";
+      if (candidate && /^(?:CVE-\d{4}-\d+|CWE-\d+)$/.test(candidate) && !seenSeed.has(candidate)) {
+        seenSeed.add(candidate);
+        seeds.push({ id: candidate, entry: ent });
+        if (seeds.length >= 6) break;
+      }
+    }
+    for (const seed of seeds) {
+      try {
+        const called = await rpc(rpcId++, "tools/call", { name: ckeRelatedTool, arguments: { id: seed.id } });
+        const content = Array.isArray(called.result?.content) ? (called.result.content as { text?: string }[]) : [];
+        const blob = content.map(c => String(c.text ?? "")).join("\n").trim();
+        if (!blob) continue;
+        const relEdges: KbRelationEdge[] = [...(seed.entry.relations ?? [])];
+        for (const obj of parseMcpJsonArray(blob)) {
+          const pushList = (vals: unknown, prefix: string, relation: string, srcOverride?: string) => {
+            const arr = Array.isArray(vals) ? vals : [];
+            for (const item of arr) {
+              const rawId = typeof item === "string"
+                ? item
+                : String((item as Record<string, unknown>)?.id ?? (item as Record<string, unknown>)?.external_id ?? "");
+              const norm = rawId.trim().toUpperCase();
+              if (!norm) continue;
+              const dst = norm.includes(":") ? norm.toLowerCase() : `${prefix}:${norm}`;
+              relEdges.push({ src_id: srcOverride, dst_id: dst, relation, source: "notholy_cke" });
+            }
+          };
+          const seedNode = seed.id.startsWith("CWE-") ? `cwe:${seed.id}` : `notholy_cke:${seed.id}`;
+          pushList(obj.cwes ?? obj.weaknesses, "cwe", "has_weakness", seedNode);
+          pushList(obj.capecs ?? obj.attack_patterns, "capec", "enables_attack_pattern", seed.id.startsWith("CWE-") ? `cwe:${seed.id}` : undefined);
+          pushList(obj.attack ?? obj.attack_techniques ?? obj.techniques, "attack", "maps_to_attack");
+          pushList(obj.wstg ?? obj.wstg_checks, "wstg", "tested_by_wstg");
+          if (Array.isArray(obj.edges ?? obj.relations)) {
+            for (const e of (obj.edges ?? obj.relations) as Record<string, unknown>[]) {
+              const src = String(e.src_id ?? e.source_id ?? e.from ?? "").trim();
+              const dst = String(e.dst_id ?? e.target_id ?? e.to ?? "").trim();
+              const rel = String(e.relation ?? e.type ?? "").trim();
+              if (src && dst && rel) relEdges.push({ src_id: src, dst_id: dst, relation: rel, source: "notholy_cke" });
+            }
+          }
+        }
+        if (relEdges.length) seed.entry.relations = relEdges;
+      } catch {
+        // Non-fatal: partial enrichment never blocks KB sync.
       }
     }
   }
@@ -875,10 +1027,11 @@ export function kbStats(dbPath: string): {
   kevCount: number;
   cveCount: number;
   stagingPending: number;
+  relationCount: number;
   recentSyncs: Record<string, unknown>[];
 } {
   if (!existsSync(dbPath)) {
-    return { exists: false, path: dbPath, totalEntries: 0, bySource: {}, kevCount: 0, cveCount: 0, stagingPending: 0, recentSyncs: [] };
+    return { exists: false, path: dbPath, totalEntries: 0, bySource: {}, kevCount: 0, cveCount: 0, stagingPending: 0, relationCount: 0, recentSyncs: [] };
   }
   const db = openKb(dbPath, { readonly: true });
   try {
@@ -888,8 +1041,14 @@ export function kbStats(dbPath: string): {
     const kevCount = Number((db.prepare("SELECT COUNT(*) AS cnt FROM kb_entries WHERE kev = 1").get() as { cnt: number } | null)?.cnt ?? 0);
     const cveCount = Number((db.prepare("SELECT COUNT(*) AS cnt FROM kb_entries WHERE cve_ids != ''").get() as { cnt: number } | null)?.cnt ?? 0);
     const stagingPending = Number((db.prepare("SELECT COUNT(*) AS cnt FROM kb_staging").get() as { cnt: number } | null)?.cnt ?? 0);
+    let relationCount = 0;
+    try {
+      relationCount = Number((db.prepare("SELECT COUNT(*) AS cnt FROM kb_relations").get() as { cnt: number } | null)?.cnt ?? 0);
+    } catch {
+      relationCount = 0;
+    }
     const recentSyncs = db.prepare("SELECT source, status, accepted, rejected, ignored, sha256, scanned_at FROM kb_sync_log ORDER BY id DESC LIMIT 12").all() as Record<string, unknown>[];
-    return { exists: true, path: dbPath, totalEntries, bySource, kevCount, cveCount, stagingPending, recentSyncs };
+    return { exists: true, path: dbPath, totalEntries, bySource, kevCount, cveCount, stagingPending, relationCount, recentSyncs };
   } finally {
     db.close();
   }

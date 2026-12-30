@@ -686,3 +686,122 @@ test("Dashboard loopback API exposes /api/kb/status, /api/kb/sync, /api/kb/searc
   expect(bg?.state).toBe("waiting");
   expect(bg?.batches[0]?.items[0]?.id).toBe("slice:1");
 });
+
+test("bundled MITRE CAPEC catalog seeds kb_relations (CVE->CWE->CAPEC->ATT&CK) and persists NotHoly cke_related edges", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "openhack-kb-capec-"));
+  roots.push(dir);
+  const dbPath = join(dir, "kb.db");
+
+  const db = openKb(dbPath);
+  const seeded = seedBundledKb(db, KNOWLEDGE_DATA_DIR);
+  const capecRes = seeded.find((r) => r.source === "capec");
+  expect(capecRes).toBeDefined();
+  expect(capecRes!.accepted).toBeGreaterThanOrEqual(500);
+
+  stageAndPromote(db, "cisa_kev", [
+    {
+      source: "cisa_kev",
+      kind: "cve",
+      external_id: "CVE-2020-15175",
+      cve_ids: "CVE-2020-15175",
+      cwe_ids: ["CWE-552"],
+      title: "Teclib GLPI Files or Directories Accessible to External Parties Vulnerability",
+      summary: "GLPI exposes internal files/directories to external parties.",
+      kev: true,
+    },
+  ]);
+
+  const relHasWeakness = db.query(
+    "SELECT 1 FROM kb_relations WHERE src_id = 'cisa_kev:CVE-2020-15175' AND dst_id = 'cwe:CWE-552' AND relation = 'has_weakness'",
+  ).get();
+  const relEnablesCapec = db.query(
+    "SELECT 1 FROM kb_relations WHERE src_id = 'cwe:CWE-552' AND dst_id = 'capec:CAPEC-150' AND relation = 'enables_attack_pattern' AND source = 'capec'",
+  ).get();
+  const relMapsAttack = db.query(
+    "SELECT 1 FROM kb_relations WHERE src_id = 'capec:CAPEC-150' AND dst_id = 'attack:T1003' AND relation = 'maps_to_attack' AND source = 'capec'",
+  ).get();
+  const relWstg = db.query(
+    "SELECT 1 FROM kb_relations WHERE src_id = 'cwe:CWE-639' AND dst_id = 'wstg:WSTG-ATHZ-04' AND relation = 'tested_by_wstg'",
+  ).get();
+  expect(relHasWeakness).not.toBeNull();
+  expect(relEnablesCapec).not.toBeNull();
+  expect(relMapsAttack).not.toBeNull();
+  expect(relWstg).not.toBeNull();
+  db.close();
+
+  const stats = kbStats(dbPath);
+  expect(stats.bySource.capec).toBeGreaterThanOrEqual(500);
+  expect(stats.relationCount).toBeGreaterThan(1400);
+
+  // Mocked NotHoly CKE 2.0 `cke_related` enrichment persists returned edges without real network.
+  const fakeFetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+    const rpc = JSON.parse(String(init?.body ?? "{}")) as {
+      id: number;
+      method: string;
+      params?: { name?: string; arguments?: Record<string, unknown> };
+    };
+    if (rpc.method === "initialize") {
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { protocolVersion: "2025-03-26" } }), {
+        status: 200,
+        headers: { "Content-Type": "application/json", "mcp-session-id": "sess-rel-1" },
+      });
+    }
+    if (rpc.method === "tools/list") {
+      return new Response(
+        JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { tools: [{ name: "vuln_search" }, { name: "cke_related" }] } }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (rpc.method === "tools/call" && rpc.params?.name === "vuln_search") {
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: rpc.id,
+          result: {
+            content: [{
+              text: JSON.stringify({
+                results: [{ id: "CVE-2020-15175", title: "GLPI Exposure", cwe: "CWE-552", cvss: 7.5, kev: true }],
+              }),
+            }],
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (rpc.method === "tools/call" && rpc.params?.name === "cke_related") {
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: rpc.id,
+          result: {
+            content: [{
+              text: JSON.stringify({
+                cwes: ["CWE-552"],
+                capecs: ["CAPEC-150"],
+                attack_techniques: ["T1003"],
+                wstg_checks: ["WSTG-CONF-04"],
+              }),
+            }],
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    return new Response("{}", { status: 200 });
+  }) as typeof fetch;
+
+  const syncRes = await syncKb(dbPath, {
+    knowledgeDataDir: KNOWLEDGE_DATA_DIR,
+    sources: ["notholy_cke"],
+    notholyApiKey: "nh_test_key_only",
+    fetchImpl: fakeFetch,
+  });
+  expect(syncRes.some((r) => r.source === "notholy_cke" && r.accepted >= 1)).toBe(true);
+
+  const dbAfter = openKb(dbPath, { readonly: true });
+  const ckeRel = dbAfter.query(
+    "SELECT 1 FROM kb_relations WHERE src_id = 'notholy_cke:CVE-2020-15175' AND dst_id = 'attack:T1003' AND relation = 'maps_to_attack' AND source = 'notholy_cke'",
+  ).get();
+  dbAfter.close();
+  expect(ckeRel).not.toBeNull();
+});
