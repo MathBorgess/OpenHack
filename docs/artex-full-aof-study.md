@@ -203,12 +203,16 @@ e critério de saída. São "sessões de lacuna", não features.
 - **Critério**: `routes.md` do round-0 contém `hosts` com fonte (CT/subfinder/wayback) e
   `proposal` pendente de consentimento.
 
-### S2 — "Stack → tech check" automático (CKE→intent)
+### S2 — "Stack → tech check" automático (CKE→intent) *(parcialmente implementado)*
 - **Objetivo**: `detected_fingerprints` dispara `kb_vuln(package, version)` + WSTG por tech
   e emite intent `intent:techcheck-<tech>` (prioridade 9/10), sem esperar o planner chamar
   `kb_vuln`.
-- **Critério**: fingerprint sem versão ou com CVE fixada gera `fact:kb:fingerprints` e
-  `intent:techcheck-*`; teste de integração: spring/next/node gera intent.
+- **Feito nesta revisão**: isolados sinais especulativos (`objective:*`, `constraint:*`,
+  `capability:invariant:*`, `fact:kb:*`) de `extract_kb_signals` (`kb.py`) e de
+  `infer_application_domains` (`domain_logic.py`), separando `auth_session_login` de
+  `auth_oauth_jwt` e exigindo `required_signals`/`strong_keywords` reais para evitar
+  fingerprints/invariantes fantasma (`oauth`/`oidc`/`mfa`/`dating_social`).
+- **Próximo**: trigger determinístico `fingerprint confirmado → intent:techcheck-*`.
 
 ### S3 — CTI "exploit maturity" no KB (KEV+EPSS+PoC público+CAPEC)
 - **Objetivo**: um campo `exploit_maturity` (0–3) e `threat_score` no `kb.py` (KEV=1,
@@ -221,18 +225,23 @@ e critério de saída. São "sessões de lacuna", não features.
 - **Critério**: `temporal_diff` lista `historical_routes` e `changed_js_chunks` como
   `asset:route` com `first_seen`/`last_seen`.
 
-### S5 — AntiFinding / negative knowledge no planner
+### S5 — AntiFinding / negative knowledge no planner *(implementado no Planner/ORIENT/Workers)*
 - **Objetivo**: hipóteses falsificadas e "hardening" entram num `anti`-índice que o planner
-  consulta para não re-emitir a mesma classe na mesma família de rota (já existe
-  `route_family_saturated`/`falsified_claims`, mas não consulta KB).
-- **Critério**: 2 intents iguais já refutadas não renascem; `kb_search` aceita
-  `exclude_falsified=true`.
+  consulta para não re-emitir a mesma classe na mesma família de rota.
+- **Feito nesta revisão**: `_negative_knowledge_index` e `_matches_falsified_knowledge` em
+  `planner.py` bloqueiam reabertura de intents/hipóteses equivalentes a `hypothesis`
+  `falsified` ou `debrief.falsified_claims` sem novo delta de rota/versão (`/v1/` vs `/v2/`)
+  ou `reopen_reason`, e `falsified_paths` passou a ser exposto em `orient_dossier.py` e no
+  contexto inicial dos workers (`swarm.py`).
+- **Próximo**: estender filtro `exclude_falsified=true` diretamente nas buscas de `kb_search`.
 
-### S6 — Param inventory e "surface diff"
-- **Objetivo**: cada parâmetro visto em tráfego/JS (GET, POST, JSON) vira nó
-  `param:name` com tipo/uso; `diff` entre passadas mostra parâmetros novos (risco de
-  mass-assignment). **Critério**: `param_mine` grava `param:` no grafo e o planner emite
-  `intent:param-fuzz` para novos.
+### S6 — Param inventory e "surface diff" *(parcialmente implementado)*
+- **Objetivo**: cada parâmetro visto em tráfego/JS (GET, POST, JSON) vira nó estruturado
+  no grafo; `diff` entre passadas mostra parâmetros novos (risco de mass-assignment).
+- **Feito nesta revisão**: `param_mine` (`tools.py`) persiste parâmetros descobertos tanto
+  no nó da rota quanto em nós `fact:param:<slug>` (`param_inventory=True`), e `swarm.py`
+  injeta o bloco `DISCOVERED PARAMETERS` no contexto inicial dos workers.
+- **Próximo**: diff de parâmetros entre passadas e emissão automática de `intent:param-fuzz`.
 
 ### S7 — CTI de takeover e "dangling"
 - **Objetivo**: passivo `cname/dangling/takeover` (CNAME para provider morto, bucket S3,
@@ -249,13 +258,20 @@ e critério de saída. São "sessões de lacuna", não features.
   e o planner mapeia para CAPEC/ATT&CK (CWE→CAPEC) e prioriza as famílias.
 - **Critério**: `planner` mencione `threat_model` e priorize ao menos 1 família.
 
-### S10 — "Burst" de PoC: prioridade máxima para finish PoC (implementado)
+### S10 — "Burst" de PoC: prioridade máxima para finish PoC *(endurecido com gate empírico)*
 - **Feito nesta revisão**: intents com `escalation_stage="verify_poc"` (finish PoC)
-  têm prioridade **10** (`planner.py`: `prioritize_hypothesis_chains`, `create_intent`,
-  `apply_model_decision`) para que "acabar o PoC" ganhe o claim antes de nova exploração.
-- **Próximo**: aplicar a mesma regra a `chain:debrief:*` que contenha "PoC" e ao
-  `finding_verifier` (specialists); ligar `metacognition` a "PoC in flight" (ex.:
-  `turn_cap_burn` antes do PoC vira signal e não mata o intent).
+  mantêm prioridade **10** (`planner.py`: `prioritize_hypothesis_chains`, `create_intent`,
+  `apply_model_decision`) **apenas quando há evidência empírica real** (`probe:NNNN`, fato
+  de worker, rota confirmada); hipóteses especulativas baseadas apenas em invariante/fingerprint
+  ou protocolos ausentes das rotas mapeadas ficam limitadas a P6/P7 (`primitive_probe`).
+  Além disso, `chain:debrief:*` agora propaga `prerequisites` (`observed_deltas`) e
+  `evidence_ids`, `toolrag.py` entrega `graph_register_credential` em `_LEAN_BOOKKEEPING` e
+  `jwt_analyze`/`jwt_inspect` em `finding_verifier`, `swarm.py` injeta credenciais redigidas
+  do grafo, `browser_journey.py` possui fallback auditável fail-closed do Caido para o proxy
+  marcado (`HTTPS_PROXY`), e `loop.py`/`tools.py` adicionaram hints cirúrgicos sem spam e
+  aviso de early-stop após 4+ respostas `404` consecutivas sem resposta viva.
+- **Próximo**: ligar `metacognition` a "PoC in flight" (ex.: `turn_cap_burn` antes do PoC
+  vira signal e não mata o intent).
 
 ---
 
