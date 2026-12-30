@@ -49,6 +49,7 @@ export interface RawKbEntry {
   cvss?: number | string | null;
   kev?: boolean | number;
   epss?: number | string | null;
+  epss_date?: string;
   references?: string[];
   source_url?: string;
   url?: string;
@@ -73,6 +74,7 @@ export interface NormalizedKbEntry {
   cvss: number | null;
   kev: number;
   epss: number | null;
+  epss_date: string;
   references_json: string;
   source_url: string;
   retrieved_at: string;
@@ -133,11 +135,22 @@ CREATE TABLE IF NOT EXISTS kb_entries (
     cvss REAL DEFAULT NULL,
     kev INTEGER NOT NULL DEFAULT 0,
     epss REAL DEFAULT NULL,
+    epss_date TEXT NOT NULL DEFAULT '',
     references_json TEXT NOT NULL DEFAULT '[]',
     source_url TEXT NOT NULL DEFAULT '',
     retrieved_at TEXT NOT NULL DEFAULT '',
     sha256 TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS kb_relations (
+    src_id TEXT NOT NULL,
+    dst_id TEXT NOT NULL,
+    relation TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'derived',
+    PRIMARY KEY (src_id, dst_id, relation)
+);
+CREATE INDEX IF NOT EXISTS idx_kb_rel_src ON kb_relations(src_id);
+CREATE INDEX IF NOT EXISTS idx_kb_rel_dst ON kb_relations(dst_id);
 
 CREATE INDEX IF NOT EXISTS idx_kb_source ON kb_entries(source);
 CREATE INDEX IF NOT EXISTS idx_kb_domain ON kb_entries(domain);
@@ -288,7 +301,13 @@ export function openKb(dbPath: string, options: { readonly?: boolean } = {}): Da
   const readonly = Boolean(options.readonly);
   if (!readonly) mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
   const db = new Database(dbPath, readonly ? { readonly: true } : { create: true });
-  if (!readonly) db.exec(SCHEMA_SQL);
+  if (!readonly) {
+    db.exec(SCHEMA_SQL);
+    const cols = db.query("PRAGMA table_info(kb_entries)").all() as { name: string }[];
+    if (!cols.some(c => c.name === "epss_date")) {
+      db.exec("ALTER TABLE kb_entries ADD COLUMN epss_date TEXT NOT NULL DEFAULT ''");
+    }
+  }
   return db;
 }
 
@@ -331,6 +350,7 @@ export function validateKbEntry(raw: RawKbEntry): { entry: NormalizedKbEntry | n
     cvss: Number.isFinite(cvssNum) ? Math.round(cvssNum * 10) / 10 : null,
     kev: raw.kev ? 1 : 0,
     epss: Number.isFinite(epssNum) ? Math.round(epssNum * 10000) / 10000 : null,
+    epss_date: String(raw.epss_date ?? "").trim().slice(0, 32),
     references_json: JSON.stringify(refs),
     source_url: String(raw.source_url ?? raw.url ?? "").trim().slice(0, 300),
     retrieved_at: String(raw.retrieved_at ?? utcNow()).slice(0, 40),
@@ -344,6 +364,10 @@ export function validateKbEntry(raw: RawKbEntry): { entry: NormalizedKbEntry | n
 
 export function stageAndPromote(db: Database, source: string, rawEntries: RawKbEntry[]): SyncSourceResult {
   db.exec(SCHEMA_SQL);
+  const cols = db.query("PRAGMA table_info(kb_entries)").all() as { name: string }[];
+  if (!cols.some(c => c.name === "epss_date")) {
+    db.exec("ALTER TABLE kb_entries ADD COLUMN epss_date TEXT NOT NULL DEFAULT ''");
+  }
   const now = utcNow();
   let accepted = 0;
   let rejected = 0;
@@ -378,9 +402,12 @@ export function stageAndPromote(db: Database, source: string, rawEntries: RawKbE
     `INSERT OR REPLACE INTO kb_entries (
       id, source, kind, external_id, title, summary, body,
       cwe_ids, cve_ids, ecosystem, package_name, affected_versions,
-      domain, severity, cvss, kev, epss, references_json,
+      domain, severity, cvss, kev, epss, epss_date, references_json,
       source_url, retrieved_at, sha256
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  const insertRel = db.prepare(
+    "INSERT OR IGNORE INTO kb_relations (src_id, dst_id, relation, source) VALUES (?, ?, ?, ?)",
   );
   const deleteFts = db.prepare("DELETE FROM kb_fts WHERE entry_id = ?");
   const insertFts = db.prepare(
@@ -411,9 +438,15 @@ export function stageAndPromote(db: Database, source: string, rawEntries: RawKbE
       upsertEntry.run(
         item.id, item.source, item.kind, item.external_id, item.title, item.summary, item.body,
         item.cwe_ids, item.cve_ids, item.ecosystem, item.package_name, item.affected_versions,
-        item.domain, item.severity, item.cvss, item.kev, item.epss, item.references_json,
+        item.domain, item.severity, item.cvss, item.kev, item.epss, item.epss_date, item.references_json,
         item.source_url, item.retrieved_at, item.sha256,
       );
+      for (const cweTok of item.cwe_ids.split(",").map(s => s.trim().toUpperCase()).filter(Boolean)) {
+        if (item.id !== `cwe:${cweTok}`) insertRel.run(item.id, `cwe:${cweTok}`, "maps_to_cwe", item.source);
+      }
+      for (const cveTok of item.cve_ids.split(",").map(s => s.trim().toUpperCase()).filter(Boolean)) {
+        if (item.external_id.toUpperCase() !== cveTok) insertRel.run(item.id, `cve:${cveTok}`, "references_cve", item.source);
+      }
       deleteFts.run(item.id);
       insertFts.run(
         item.id, item.source, item.external_id, item.title, item.summary, item.body,
@@ -539,15 +572,39 @@ export async function fetchOsvEntries(
       if (!id) continue;
       const aliases = Array.isArray(v.aliases) ? v.aliases.map(String) : [];
       const cves = aliases.filter(a => a.toUpperCase().startsWith("CVE-"));
+      const dbSpec = (v.database_specific && typeof v.database_specific === "object")
+        ? (v.database_specific as Record<string, unknown>) : {};
+      const cwes = Array.isArray(dbSpec.cwe_ids) ? dbSpec.cwe_ids.map(String) : [];
+      const affectedList = Array.isArray(v.affected) ? (v.affected as Record<string, unknown>[]) : [];
+      const versionRanges: string[] = [];
+      for (const aff of affectedList.slice(0, 3)) {
+        const ranges = Array.isArray(aff.ranges) ? (aff.ranges as Record<string, unknown>[]) : [];
+        for (const rg of ranges.slice(0, 2)) {
+          const events = Array.isArray(rg.events) ? (rg.events as Record<string, unknown>[]) : [];
+          let intro = "";
+          let fixed = "";
+          for (const ev of events) {
+            if (typeof ev.introduced === "string") intro = ev.introduced;
+            if (typeof ev.fixed === "string") fixed = ev.fixed;
+          }
+          if (intro || fixed) {
+            versionRanges.push(fixed ? (intro && intro !== "0" ? `>= ${intro}, < ${fixed}` : `< ${fixed}`) : `>= ${intro}`);
+          }
+        }
+      }
       out.push({
         source: "osv",
         kind: "advisory",
         external_id: id,
         cve_ids: cves,
+        cwe_ids: cwes,
         title: `${pkg.ecosystem}/${pkg.name} ${id}: ${String(v.summary ?? id)}`.slice(0, 240),
         summary: String(v.summary ?? v.details ?? id).slice(0, 1000),
+        body: String(v.details ?? "").slice(0, 2500),
         ecosystem: pkg.ecosystem,
         package_name: pkg.name,
+        affected_versions: versionRanges.join("; ").slice(0, 240),
+        severity: String(dbSpec.severity ?? "").toLowerCase(),
         source_url: `https://osv.dev/vulnerability/${encodeURIComponent(id)}`,
         retrieved_at: String(v.modified ?? utcNow()),
       });
@@ -685,6 +742,8 @@ export async function fetchNotHolyCkeEntries(
           severity: String(r.severity ?? "").toLowerCase(),
           cvss: typeof r.cvss === "number" ? r.cvss : null,
           epss: typeof r.epss === "number" ? r.epss : null,
+          epss_date: String(r.epss_date ?? r.epssDate ?? ""),
+          affected_versions: String(r.affected_versions ?? r.affectedVersions ?? "").slice(0, 240),
           kev: Boolean(r.kev),
           retrieved_at: String(r.published ?? utcNow()),
           source_url: id.toUpperCase().startsWith("CVE-") ? `https://nvd.nist.gov/vuln/detail/${encodeURIComponent(id)}` : "",
