@@ -13,7 +13,7 @@ import {
 } from "../src/core/kb";
 import { LocalPentests } from "../src/harnesses/pentest/pentests";
 import type { HarnessLauncher } from "../src/harnesses/pentest/runner";
-import { fetchWaybackDiffSeeds, isPublicWaybackHost } from "../src/core/wayback";
+import { collectWaybackHosts, fetchWaybackDiffSeeds, fetchWaybackDiffSeedsMulti, isPublicWaybackHost } from "../src/core/wayback";
 import { LocalWorkspace } from "../src/core/workspace";
 import { startDashboard } from "../src/server/index";
 import { batchGate, businessInvariants, temporalDiff } from "../web/src/pages/pentests/cognition";
@@ -481,6 +481,59 @@ test("Wayback CDX fetcher collects historical URLs & multi-digest JS snapshots w
   expect(res.jsSnapshots[0]!.previousDigest).toBe("JSOLD");
   expect(res.jsSnapshots[0]!.content).toContain("/api/v2/new");
   expect(res.jsSnapshots[0]!.previousContent).toContain("/api/v1/old");
+
+  // Multi-host collector prioritizes API subdomains alongside primary host and strips wildcards
+  const hosts = collectWaybackHosts("https://tinder.com/", ["*.gotinder.com", "api.gotinder.com", "tinder.com", "localhost"]);
+  expect(hosts[0]).toBe("api.gotinder.com");
+  expect(hosts).toContain("tinder.com");
+  expect(hosts).toContain("gotinder.com");
+  expect(hosts).not.toContain("localhost");
+
+  // Wayback 429 / timeout automatically falls back to urlscan.io and populates per-host disk cache
+  const cacheDir = await mkdtemp(join(tmpdir(), "openhack-wb-cache-"));
+  roots.push(cacheDir);
+  const throttledFetch = (async (input: string | URL | Request) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("web.archive.org")) {
+      return new Response("Too many requests", { status: 429 });
+    }
+    if (url.includes("urlscan.io/api/v1/search")) {
+      return new Response(
+        JSON.stringify({
+          results: [
+            {
+              task: { time: "2025-11-10T10:00:00Z", url: "https://api.example.com/v1/matches", domain: "api.example.com" },
+              page: { url: "https://api.example.com/v1/matches", status: 401, mimeType: "application/json", domain: "api.example.com" },
+            },
+            {
+              task: { time: "2025-12-01T10:00:00Z", url: "https://other.evil.com/ignore", domain: "other.evil.com" },
+              page: { url: "https://other.evil.com/ignore", status: 200, mimeType: "text/html", domain: "other.evil.com" },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    return new Response("", { status: 404 });
+  }) as typeof fetch;
+
+  const fallbackRes = await fetchWaybackDiffSeedsMulti(["api.example.com", "example.com"], {
+    fetchImpl: throttledFetch,
+    cacheDir,
+  });
+  expect(fallbackRes.ok).toBe(true);
+  expect(fallbackRes.sources).toContain("urlscan");
+  expect(fallbackRes.urls.some((u) => u.path === "/v1/matches" && u.statuscode === "401")).toBe(true);
+  expect(fallbackRes.urls.every((u) => u.host !== "other.evil.com")).toBe(true);
+
+  // When ALL live sources fail later, local disk cache still supplies the archived URLs
+  const offlineFetch = (async () => {
+    throw new Error("network down");
+  }) as unknown as typeof fetch;
+  const cachedRes = await fetchWaybackDiffSeeds("api.example.com", { fetchImpl: offlineFetch, cacheDir });
+  expect(cachedRes.ok).toBe(true);
+  expect(cachedRes.sources).toContain("cache");
+  expect(cachedRes.urls.some((u) => u.path === "/v1/matches")).toBe(true);
 });
 
 test("Dashboard loopback API exposes /api/kb/status, /api/kb/sync, /api/kb/search and hunting defaults/batch HITL", async () => {
