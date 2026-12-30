@@ -31,6 +31,38 @@ test("model map schema keeps old engagements valid and accepts a permission prof
     .toContain("notholy-vector");
 });
 
+test("the router passes the run audit setting only to the local bridge session", async () => {
+  const sessions: (boolean | undefined)[] = [], bodies: unknown[] = [];
+  const router = new ModelRouter({
+    bridge: { open(_target, audit) {
+      sessions.push(audit);
+      return { baseUrl: "http://127.0.0.1:1/v1", token: "fixture", close() {} };
+    } },
+    fetch: (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return Response.json({ choices: [{ message: { role: "assistant", content: "ok" } }] });
+    }) as unknown as typeof fetch,
+  });
+  const pick = { provider: "codex", name: "fake" };
+  const slots: RouterSlot[] = [{ pick, label: "Local", api: "chat_completions", key: "", bridge: { provider: "codex", model: pick.name } }];
+  for (const audit of [false, true]) {
+    const session = router.open({ defaultPick: pick, roles: {}, usd: 1, audit }, slots);
+    try {
+      const response = await fetch(`${session.baseUrl}/chat/completions`, {
+        method: "POST", headers: { authorization: `Bearer ${session.token}`, "content-type": "application/json" },
+        body: JSON.stringify({ messages: [{ role: "user", content: "test" }] }),
+      });
+      expect(response.ok).toBe(true);
+    } finally {
+      session.close();
+      await router.stop();
+    }
+  }
+  expect(sessions).toEqual([false, true]);
+  expect(bodies[0]).toEqual({ messages: [{ role: "user", content: "test" }], model: "fake" });
+  expect(bodies[1]).toEqual(bodies[0]);
+});
+
 test("the router falls back only the refused role and records spend by provider", async () => {
   const calls: { model: string; role?: string }[] = [];
   const fakeFetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {

@@ -30,6 +30,8 @@ export interface RouterSlot {
 
 export interface RouterMap {
   defaultPick: ModelPick;
+  /** Set by the local run only, never forwarded to models. */
+  audit?: boolean;
   roles: Partial<Record<ModelMapRole, ModelPick>>;
   fallback?: ModelPick;
   usd: number;
@@ -62,7 +64,7 @@ export interface ModelRouterSession {
 }
 
 export interface ModelRouterOptions {
-  bridge?: { open(target: BridgeTarget): BridgeSession };
+  bridge?: { open(target: BridgeTarget, audit?: boolean): BridgeSession };
   fetch?: typeof fetch;
   onEvent?: (event: RouterEvent) => void;
 }
@@ -307,7 +309,7 @@ class Session {
     const key = slotKey(slot.pick);
     let session = this.bridges.get(key);
     if (!session) {
-      session = this.options.bridge.open(slot.bridge);
+      session = this.options.bridge.open(slot.bridge, this.map.audit);
       this.bridges.set(key, session);
     }
     return (this.options.fetch ?? fetch)(`${session.baseUrl}/chat/completions`, {

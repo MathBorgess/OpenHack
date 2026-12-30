@@ -33,6 +33,36 @@ function runner(outputs: string[], provider: "codex" | "claude", requests: CliRe
 }
 
 describe("subscription CLI adapter", () => {
+  test("Codex and Claude emit labelled summaries and prose only after a validated tool response", async () => {
+    const envelope = sourceEnvelope([{ name: "read_file", args: { path: "index.ts", start: 1 } }]);
+    const codex = codexOutput(envelope).split("\n");
+    codex.splice(1, 0,
+      JSON.stringify({ type: "item.completed", item: { type: "reasoning", text: "private", encrypted_content: "cipher",
+        summary: [{ type: "summary_text", text: "Checked metadata." }, { type: "other", text: "excluded" }] } }),
+      JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "Reading the index." } }));
+    const claude = claudeOutput(envelope).split("\n");
+    claude.splice(1, 0, JSON.stringify({ type: "assistant", message: { content: [
+      { type: "thinking", thinking: "private", signature: "signature", summary: "Checked metadata." },
+      { type: "redacted_thinking", data: "cipher" }, { type: "text", text: "Reading the index." },
+    ] } }));
+    for (const client of [
+      new CodexClient("test", undefined, {runner: runner([codex.join("\n")], "codex")}),
+      new ClaudeCodeClient("test", undefined, {runner: runner([claude.join("\n")], "claude")}),
+    ]) {
+      const summaries: string[] = [], preambles: string[] = [];
+      await client.run(options({ handOffTools() {}, onReasoning: text => summaries.push(text), onAssistantPreamble: text => preambles.push(text) }));
+      expect(summaries).toEqual(["Checked metadata."]);
+      expect(preambles).toEqual(["Reading the index."]);
+    }
+  });
+  test("failed CLI responses never publish partial observations", async () => {
+    const output = codexOutput({ invalid: true }).split("\n");
+    output.splice(1, 0, JSON.stringify({ type: "item.completed", item: { type: "reasoning", summary: "discard this" } }));
+    const client = new CodexClient("test", undefined, { runner: runner([output.join("\n")], "codex") });
+    const summaries: string[] = [];
+    await expect(client.run(options({ onReasoning: text => summaries.push(text) }))).rejects.toThrow();
+    expect(summaries).toEqual([]);
+  });
   test("drops API credentials, provider routing, environment injection, and nesting overrides", () => {
     const env = subscriptionEnvironment({HOME: "/home/test", PATH: "/bin", CODEX_HOME: "/private/auth", CLAUDE_CONFIG_DIR: "/private/claude", OPENAI_API_KEY: "secret", ANTHROPIC_AUTH_TOKEN: "secret", CLAUDE_CODE_OAUTH_TOKEN: "secret", ANTHROPIC_BASE_URL: "http://wrong", CLAUDE_CODE_USE_BEDROCK: "1", NODE_OPTIONS: "--require bad", BASH_ENV: "bad", CODEX_THREAD_ID: "parent"});
     expect(env.HOME).toBe("/home/test"); expect(env.CODEX_HOME).toBe("/private/auth");
