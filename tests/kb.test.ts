@@ -620,6 +620,42 @@ test("Dashboard loopback API exposes /api/kb/status, /api/kb/sync, /api/kb/searc
     releaseRun();
   }
 
+  // Legacy cognition engagement saved without `hunting` still inherits live Settings hunting defaults on launch/resume.
+  const legacyCaptured: { caido?: boolean; batchMode?: boolean } = {};
+  const legacyLauncher: HarnessLauncher = (opts) => {
+    legacyCaptured.caido = opts.caidoEnabled;
+    legacyCaptured.batchMode = opts.engagement.hunting?.batch_mode;
+    return launcher(opts);
+  };
+  const legacyPentests = new LocalPentests({
+    home,
+    skipChecks: true,
+    launcher: legacyLauncher,
+    defaults: async () => ({ caidoEnabled: true, kbEnabled: true, batchMode: true, batchSize: 12, dedicatedJsAnalysts: 2, waybackDiff: true }),
+    model: async () => ({ ok: true, label: "Mock", api: "responses", model: "gpt-5-mini", key: "k" }),
+  });
+  // Create with no defaults first so stored engagement has hunting: undefined
+  const noDefPentests = new LocalPentests({
+    home,
+    skipChecks: true,
+    launcher,
+    model: async () => ({ ok: true, label: "Mock", api: "responses", model: "gpt-5-mini", key: "k" }),
+  });
+  const legacyEng = await noDefPentests.create({
+    name: "Legacy Cognition Engagement",
+    targetUrl: "https://legacy.example.test",
+    scope: ["legacy.example.test"],
+    authorization: { authorizedBy: "Owner", reference: "REF-L", confirmed: true },
+    experiment: { preset: "artex_full", cognition: true },
+  });
+  await legacyPentests.startRun(legacyEng.id);
+  try {
+    expect(legacyCaptured.caido).toBe(true);
+    expect(legacyCaptured.batchMode).toBe(true);
+  } finally {
+    releaseRun();
+  }
+
   // UI parsers for temporalDiff & batchGate
   const td = temporalDiff([
     {
