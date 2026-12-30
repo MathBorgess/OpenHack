@@ -9,7 +9,7 @@ import { engineRoot as findEngineRoot } from "../harnesses/pentest/engine";
 import { AccountError, type OpenHackAccount } from "../core/account";
 import { KeyRejectedError } from "../providers/models";
 import type { ProviderId, ProviderRef } from "../shared/providers";
-import { engagementInputSchema, engagementPatchSchema, pentestTriagePatchSchema, type EngagementInput, type EngagementPatch } from "../shared/pentest";
+import { ctfConfigSchema, engagementInputSchema, engagementPatchSchema, pentestTriagePatchSchema, type EngagementInput, type EngagementPatch } from "../shared/pentest";
 import { settingsPatchSchema, projectSettingsPatchSchema, startScanSchema, triagePatchSchema } from "../shared/contracts";
 import { chatAskSchema } from "../shared/chat";
 import { dashboardFile } from "./static";
@@ -68,14 +68,15 @@ class HttpError extends Error {
 const resumeSchema = z.object({ steps: z.number().int().min(1).max(30).optional() }).strict();
 const credentialSchema = z.object({ key: z.string().trim().min(1).max(8192).regex(/^[^\s\u0000-\u001f\u007f]+$/) }).strict();
 const emptyBodySchema = z.object({}).strict();
-/** Starting a pentest run: nothing, or a model swap, turn cap / worker count override, and/or carryLearnings toggle. */
+/** Starting a pentest run: nothing, or a model swap, turn cap / worker count override, carryLearnings, and/or CTF mode. */
 const startRunSchema = z.object({
   model: z.object({ provider: z.string().trim().min(1).max(200), name: z.string().trim().min(1).max(200) }).strict().optional(),
   maxTurns: z.number().int().min(0).max(200).optional(),
   workers: z.number().int().min(1).max(16).optional(),
   carryLearnings: z.boolean().optional(),
+  ctf: ctfConfigSchema.optional(),
 }).strict();
-/** Resuming a pentest run: nothing, or an optional model swap, per-intent turn cap, and/or worker count override. */
+/** Resuming a pentest run: nothing, or an optional model swap, turn cap, worker count, recon re-run, and/or CTF mode. */
 const resumeRunSchema = z.object({
   model: z.object({ provider: z.string().trim().min(1).max(200), name: z.string().trim().min(1).max(200) }).strict().optional(),
   maxTurns: z.number().int().min(0).max(200).optional(),
@@ -83,6 +84,8 @@ const resumeRunSchema = z.object({
   // Operator-consented recon re-run on Resume (behind PentestConsentDialog). Absent keeps the continued
   // run byte-identical (recon skipped, mapped routes reused).
   resumeRecon: z.array(z.enum(["all", "katana", "nuclei", "scopesentry"])).max(4).optional(),
+  /** Optional CTF mode toggle + flag prefix override applied inside PentestConsentDialog on Resume. */
+  ctf: ctfConfigSchema.optional(),
 }).strict();
 /** Switching provider/model during a live run (requires confirmed consent). */
 const switchModelSchema = z.object({
