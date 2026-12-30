@@ -805,3 +805,80 @@ test("bundled MITRE CAPEC catalog seeds kb_relations (CVE->CWE->CAPEC->ATT&CK) a
   dbAfter.close();
   expect(ckeRel).not.toBeNull();
 });
+
+test("OSV /v1/query full hydration populates affected_versions, published_at, CVEs, and FIRST EPSS enrichment", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "openhack-kb-osv-epss-"));
+  roots.push(dir);
+  const dbPath = join(dir, "kb.db");
+
+  const seenUrls: string[] = [];
+  const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    seenUrls.push(url);
+    if (url === "https://api.osv.dev/v1/query") {
+      const reqBody = JSON.parse(String(init?.body ?? "{}")) as { package?: { ecosystem?: string; name?: string } };
+      if (reqBody.package?.name === "next") {
+        return new Response(
+          JSON.stringify({
+            vulns: [
+              {
+                id: "GHSA-f82v-jwr5-mffw",
+                aliases: ["CVE-2025-29927"],
+                summary: "Next.js Middleware Authorization Bypass",
+                details: "Crafted x-middleware-subrequest header bypasses authorization checks.",
+                published: "2025-03-21T18:00:00Z",
+                modified: "2025-03-25T10:00:00Z",
+                database_specific: { severity: "CRITICAL", cwe_ids: ["CWE-285", "CWE-287"] },
+                affected: [
+                  {
+                    package: { ecosystem: "npm", name: "next" },
+                    ranges: [{ type: "SEMVER", events: [{ introduced: "14.0.0" }, { fixed: "14.2.25" }] }],
+                  },
+                  {
+                    package: { ecosystem: "npm", name: "next" },
+                    ranges: [{ type: "SEMVER", events: [{ introduced: "15.0.0" }, { fixed: "15.2.3" }] }],
+                  },
+                ],
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ vulns: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    if (url.startsWith("https://api.first.org/data/v1/epss")) {
+      return new Response(
+        JSON.stringify({
+          data: [{ cve: "CVE-2025-29927", epss: "0.94123", date: "2026-12-28" }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    return new Response("not mocked", { status: 404 });
+  }) as typeof fetch;
+
+  const res = await syncKb(dbPath, {
+    knowledgeDataDir: KNOWLEDGE_DATA_DIR,
+    sources: ["osv"],
+    fetchImpl: fakeFetch,
+  });
+  expect(res.some((r) => r.source === "osv" && r.accepted === 1)).toBe(true);
+  expect(seenUrls.some((u) => u === "https://api.osv.dev/v1/query")).toBe(true);
+  expect(seenUrls.some((u) => u.startsWith("https://api.first.org/data/v1/epss"))).toBe(true);
+
+  const db = openKb(dbPath, { readonly: true });
+  const row = db.query(
+    "SELECT external_id, cve_ids, cwe_ids, affected_versions, published_at, epss, epss_date, severity FROM kb_entries WHERE source = 'osv' AND external_id = 'GHSA-f82v-jwr5-mffw'",
+  ).get() as Record<string, unknown> | null;
+  db.close();
+  expect(row).not.toBeNull();
+  expect(String(row!.cve_ids)).toContain("CVE-2025-29927");
+  expect(String(row!.cwe_ids)).toContain("CWE-287");
+  expect(String(row!.affected_versions)).toContain(">= 14.0.0, < 14.2.25");
+  expect(String(row!.affected_versions)).toContain(">= 15.0.0, < 15.2.3");
+  expect(String(row!.published_at)).toBe("2025-03-21T18:00:00Z");
+  expect(Number(row!.epss)).toBeCloseTo(0.9412, 4);
+  expect(String(row!.epss_date)).toBe("2026-12-28");
+  expect(String(row!.severity)).toBe("critical");
+});

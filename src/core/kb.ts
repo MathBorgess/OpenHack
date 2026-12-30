@@ -58,6 +58,7 @@ export interface RawKbEntry {
   kev?: boolean | number;
   epss?: number | string | null;
   epss_date?: string;
+  published_at?: string;
   references?: string[];
   relations?: KbRelationEdge[];
   source_url?: string;
@@ -84,6 +85,7 @@ export interface NormalizedKbEntry {
   kev: number;
   epss: number | null;
   epss_date: string;
+  published_at: string;
   references_json: string;
   source_url: string;
   retrieved_at: string;
@@ -171,6 +173,7 @@ CREATE TABLE IF NOT EXISTS kb_entries (
     kev INTEGER NOT NULL DEFAULT 0,
     epss REAL DEFAULT NULL,
     epss_date TEXT NOT NULL DEFAULT '',
+    published_at TEXT NOT NULL DEFAULT '',
     references_json TEXT NOT NULL DEFAULT '[]',
     source_url TEXT NOT NULL DEFAULT '',
     retrieved_at TEXT NOT NULL DEFAULT '',
@@ -304,6 +307,9 @@ const BUNDLED_BUSINESS_LOGIC: RawKbEntry[] = [
 const DEFAULT_OSV_PACKAGES: readonly { ecosystem: string; name: string }[] = [
   { ecosystem: "npm", name: "next" },
   { ecosystem: "npm", name: "express" },
+  { ecosystem: "npm", name: "react" },
+  { ecosystem: "npm", name: "react-dom" },
+  { ecosystem: "npm", name: "fastify" },
   { ecosystem: "npm", name: "jsonwebtoken" },
   { ecosystem: "npm", name: "axios" },
   { ecosystem: "npm", name: "graphql" },
@@ -314,6 +320,7 @@ const DEFAULT_OSV_PACKAGES: readonly { ecosystem: string; name: string }[] = [
   { ecosystem: "Go", name: "github.com/gin-gonic/gin" },
   { ecosystem: "Go", name: "golang.org/x/crypto" },
   { ecosystem: "Maven", name: "org.springframework:spring-web" },
+  { ecosystem: "Packagist", name: "laravel/framework" },
 ];
 
 export const DEFAULT_NOTHOLY_KB_TOPICS: readonly string[] = [
@@ -341,6 +348,9 @@ export function openKb(dbPath: string, options: { readonly?: boolean } = {}): Da
     const cols = db.query("PRAGMA table_info(kb_entries)").all() as { name: string }[];
     if (!cols.some(c => c.name === "epss_date")) {
       db.exec("ALTER TABLE kb_entries ADD COLUMN epss_date TEXT NOT NULL DEFAULT ''");
+    }
+    if (!cols.some(c => c.name === "published_at")) {
+      db.exec("ALTER TABLE kb_entries ADD COLUMN published_at TEXT NOT NULL DEFAULT ''");
     }
   }
   return db;
@@ -386,6 +396,7 @@ export function validateKbEntry(raw: RawKbEntry): { entry: NormalizedKbEntry | n
     kev: raw.kev ? 1 : 0,
     epss: Number.isFinite(epssNum) ? Math.round(epssNum * 10000) / 10000 : null,
     epss_date: String(raw.epss_date ?? "").trim().slice(0, 32),
+    published_at: String(raw.published_at ?? "").trim().slice(0, 40),
     references_json: JSON.stringify(refs),
     source_url: String(raw.source_url ?? raw.url ?? "").trim().slice(0, 300),
     retrieved_at: String(raw.retrieved_at ?? utcNow()).slice(0, 40),
@@ -402,6 +413,9 @@ export function stageAndPromote(db: Database, source: string, rawEntries: RawKbE
   const cols = db.query("PRAGMA table_info(kb_entries)").all() as { name: string }[];
   if (!cols.some(c => c.name === "epss_date")) {
     db.exec("ALTER TABLE kb_entries ADD COLUMN epss_date TEXT NOT NULL DEFAULT ''");
+  }
+  if (!cols.some(c => c.name === "published_at")) {
+    db.exec("ALTER TABLE kb_entries ADD COLUMN published_at TEXT NOT NULL DEFAULT ''");
   }
   const now = utcNow();
   let accepted = 0;
@@ -440,9 +454,9 @@ export function stageAndPromote(db: Database, source: string, rawEntries: RawKbE
     `INSERT OR REPLACE INTO kb_entries (
       id, source, kind, external_id, title, summary, body,
       cwe_ids, cve_ids, ecosystem, package_name, affected_versions,
-      domain, severity, cvss, kev, epss, epss_date, references_json,
+      domain, severity, cvss, kev, epss, epss_date, published_at, references_json,
       source_url, retrieved_at, sha256
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const insertRel = db.prepare(
     "INSERT OR IGNORE INTO kb_relations (src_id, dst_id, relation, source) VALUES (?, ?, ?, ?)",
@@ -503,11 +517,11 @@ export function stageAndPromote(db: Database, source: string, rawEntries: RawKbE
       upsertEntry.run(
         item.id, item.source, item.kind, item.external_id, item.title, item.summary, item.body,
         item.cwe_ids, item.cve_ids, item.ecosystem, item.package_name, item.affected_versions,
-        item.domain, item.severity, item.cvss, item.kev, item.epss, item.epss_date, item.references_json,
+        item.domain, item.severity, item.cvss, item.kev, item.epss, item.epss_date, item.published_at, item.references_json,
         item.source_url, item.retrieved_at, item.sha256,
       );
       writeRelations(item, extraRels);
-      deleteFts.run(item.id);
+      if (prev) deleteFts.run(item.id);
       insertFts.run(
         item.id, item.source, item.external_id, item.title, item.summary, item.body,
         item.cwe_ids, item.cve_ids, item.package_name, item.domain,
@@ -640,16 +654,111 @@ export async function fetchGhsaEntries(fetchImpl: typeof fetch = fetch, githubTo
       affected_versions: String(vulns[0]?.vulnerable_version_range ?? ""),
       severity: String(r.severity ?? "").toLowerCase(),
       cvss: typeof cvssObj?.score === "number" ? cvssObj.score : null,
+      published_at: String(r.published_at ?? r.updated_at ?? ""),
       source_url: String(r.html_url ?? ""),
       retrieved_at: String(r.updated_at ?? r.published_at ?? utcNow()),
     };
   });
 }
 
+function parseOsvVulnRecord(pkg: { ecosystem: string; name: string }, v: Record<string, unknown>): RawKbEntry | null {
+  const id = String(v.id ?? "").trim();
+  if (!id) return null;
+  const aliases = Array.isArray(v.aliases) ? v.aliases.map(String) : [];
+  const cves = aliases.filter(a => a.toUpperCase().startsWith("CVE-"));
+  const dbSpec = (v.database_specific && typeof v.database_specific === "object")
+    ? (v.database_specific as Record<string, unknown>) : {};
+  const cwes = Array.isArray(dbSpec.cwe_ids) ? dbSpec.cwe_ids.map(String) : [];
+  const affectedList = Array.isArray(v.affected) ? (v.affected as Record<string, unknown>[]) : [];
+  const versionRanges: string[] = [];
+  for (const aff of affectedList.slice(0, 4)) {
+    const affPkg = (aff.package && typeof aff.package === "object") ? (aff.package as Record<string, unknown>) : null;
+    if (affPkg?.name && String(affPkg.name).toLowerCase() !== pkg.name.toLowerCase()) continue;
+    const ranges = Array.isArray(aff.ranges) ? (aff.ranges as Record<string, unknown>[]) : [];
+    for (const rg of ranges.slice(0, 3)) {
+      const events = Array.isArray(rg.events) ? (rg.events as Record<string, unknown>[]) : [];
+      let intro = "";
+      let fixed = "";
+      for (const ev of events) {
+        if (typeof ev.introduced === "string") intro = ev.introduced;
+        if (typeof ev.fixed === "string") fixed = ev.fixed;
+      }
+      if (intro || fixed) {
+        const expr = fixed ? (intro && intro !== "0" ? `>= ${intro}, < ${fixed}` : `< ${fixed}`) : `>= ${intro}`;
+        if (!versionRanges.includes(expr)) versionRanges.push(expr);
+      }
+    }
+    const affDb = (aff.database_specific && typeof aff.database_specific === "object")
+      ? (aff.database_specific as Record<string, unknown>) : null;
+    const lastKnown = String(affDb?.last_known_affected_version_range ?? "").trim();
+    if (!versionRanges.length && lastKnown) versionRanges.push(lastKnown);
+  }
+  const published = String(v.published ?? dbSpec.nvd_published_at ?? v.modified ?? "").slice(0, 40);
+  const summaryText = String(v.summary ?? "").trim();
+  const detailsText = String(v.details ?? "").trim();
+  return {
+    source: "osv",
+    kind: "advisory",
+    external_id: id,
+    cve_ids: cves,
+    cwe_ids: cwes,
+    title: `${pkg.ecosystem}/${pkg.name} ${id}: ${summaryText || id}`.slice(0, 240),
+    summary: (summaryText || detailsText || id).slice(0, 1000),
+    body: detailsText.slice(0, 2500),
+    ecosystem: pkg.ecosystem,
+    package_name: pkg.name,
+    affected_versions: versionRanges.join("; ").slice(0, 240),
+    severity: String(dbSpec.severity ?? "").toLowerCase(),
+    published_at: published,
+    source_url: `https://osv.dev/vulnerability/${encodeURIComponent(id)}`,
+    retrieved_at: String(v.modified ?? published ?? utcNow()),
+  };
+}
+
 export async function fetchOsvEntries(
   fetchImpl: typeof fetch = fetch,
   packages: readonly { ecosystem: string; name: string }[] = DEFAULT_OSV_PACKAGES,
 ): Promise<RawKbEntry[]> {
+  const out: RawKbEntry[] = [];
+  // Prefer full per-package `/v1/query` hydration (returns summary, aliases/CVEs, CWEs, published_at,
+  // and affected[].ranges, unlike `/v1/querybatch` which returns stub IDs only).
+  let fullHydrationSucceeded = false;
+  const batchSize = 5;
+  for (let offset = 0; offset < packages.length; offset += batchSize) {
+    const slice = packages.slice(offset, offset + batchSize);
+    const settled = await Promise.allSettled(
+      slice.map(async (pkg) => {
+        const resp = await fetchImpl("https://api.osv.dev/v1/query", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "User-Agent": "OpenHack-KB-Sync/1.0" },
+          body: JSON.stringify({ package: { ecosystem: pkg.ecosystem, name: pkg.name } }),
+          signal: AbortSignal.timeout(25_000),
+        });
+        if (!resp.ok) return null;
+        const data = (await resp.json()) as { vulns?: Record<string, unknown>[] };
+        const vulns = Array.isArray(data.vulns) ? data.vulns : [];
+        // Keep newest 25 advisories per package so recent CVEs are never crowded out by 2016 entries.
+        vulns.sort((a, b) => String(b.published ?? b.modified ?? "").localeCompare(String(a.published ?? a.modified ?? "")));
+        const parsed: RawKbEntry[] = [];
+        for (const v of vulns.slice(0, 25)) {
+          const rec = parseOsvVulnRecord(pkg, v);
+          if (rec) parsed.push(rec);
+        }
+        return parsed;
+      }),
+    );
+    for (const item of settled) {
+      if (item.status === "fulfilled" && item.value !== null) {
+        fullHydrationSucceeded = true;
+        out.push(...item.value);
+      }
+    }
+  }
+  if (fullHydrationSucceeded && out.length > 0) {
+    return out;
+  }
+
+  // Fallback to `/v1/querybatch` (e.g., if a test mock or proxy only exposes querybatch).
   const resp = await fetchImpl("https://api.osv.dev/v1/querybatch", {
     method: "POST",
     headers: { "Content-Type": "application/json", "User-Agent": "OpenHack-KB-Sync/1.0" },
@@ -658,55 +767,87 @@ export async function fetchOsvEntries(
   });
   if (!resp.ok) throw new Error(`OSV HTTP ${resp.status}`);
   const data = (await resp.json()) as { results?: { vulns?: Record<string, unknown>[] }[] };
-  const out: RawKbEntry[] = [];
   const results = data.results ?? [];
   for (let i = 0; i < results.length; i++) {
     const pkg = packages[i];
     if (!pkg) continue;
     for (const v of (results[i]?.vulns ?? []).slice(0, 15)) {
-      const id = String(v.id ?? "");
-      if (!id) continue;
-      const aliases = Array.isArray(v.aliases) ? v.aliases.map(String) : [];
-      const cves = aliases.filter(a => a.toUpperCase().startsWith("CVE-"));
-      const dbSpec = (v.database_specific && typeof v.database_specific === "object")
-        ? (v.database_specific as Record<string, unknown>) : {};
-      const cwes = Array.isArray(dbSpec.cwe_ids) ? dbSpec.cwe_ids.map(String) : [];
-      const affectedList = Array.isArray(v.affected) ? (v.affected as Record<string, unknown>[]) : [];
-      const versionRanges: string[] = [];
-      for (const aff of affectedList.slice(0, 3)) {
-        const ranges = Array.isArray(aff.ranges) ? (aff.ranges as Record<string, unknown>[]) : [];
-        for (const rg of ranges.slice(0, 2)) {
-          const events = Array.isArray(rg.events) ? (rg.events as Record<string, unknown>[]) : [];
-          let intro = "";
-          let fixed = "";
-          for (const ev of events) {
-            if (typeof ev.introduced === "string") intro = ev.introduced;
-            if (typeof ev.fixed === "string") fixed = ev.fixed;
-          }
-          if (intro || fixed) {
-            versionRanges.push(fixed ? (intro && intro !== "0" ? `>= ${intro}, < ${fixed}` : `< ${fixed}`) : `>= ${intro}`);
-          }
-        }
-      }
-      out.push({
-        source: "osv",
-        kind: "advisory",
-        external_id: id,
-        cve_ids: cves,
-        cwe_ids: cwes,
-        title: `${pkg.ecosystem}/${pkg.name} ${id}: ${String(v.summary ?? id)}`.slice(0, 240),
-        summary: String(v.summary ?? v.details ?? id).slice(0, 1000),
-        body: String(v.details ?? "").slice(0, 2500),
-        ecosystem: pkg.ecosystem,
-        package_name: pkg.name,
-        affected_versions: versionRanges.join("; ").slice(0, 240),
-        severity: String(dbSpec.severity ?? "").toLowerCase(),
-        source_url: `https://osv.dev/vulnerability/${encodeURIComponent(id)}`,
-        retrieved_at: String(v.modified ?? utcNow()),
-      });
+      const rec = parseOsvVulnRecord(pkg, v);
+      if (rec) out.push(rec);
     }
   }
   return out;
+}
+
+/**
+ * Passive host-side EPSS enrichment from FIRST (`https://api.first.org/data/v1/epss`).
+ * Sends ONLY public CVE IDs already in `kb.db`; fail-open so offline/rate-limited syncs never fail.
+ */
+export async function enrichEpssScores(
+  db: Database,
+  fetchImpl: typeof fetch = fetch,
+  maxCves = 400,
+): Promise<{ updated: number; date: string }> {
+  const cap = Math.max(1, Math.min(800, maxCves));
+  const rows = db.query(
+    `SELECT external_id, cve_ids, kev FROM kb_entries
+     WHERE epss IS NULL AND (UPPER(external_id) LIKE 'CVE-%' OR UPPER(cve_ids) LIKE '%CVE-%')
+     ORDER BY substr(COALESCE(NULLIF(published_at, ''), CASE WHEN UPPER(external_id) LIKE 'CVE-%' THEN substr(external_id, 5, 4) ELSE '' END), 1, 4) DESC,
+              kev DESC, id DESC
+     LIMIT ?`,
+  ).all(cap * 2) as { external_id: string; cve_ids: string; kev: number }[];
+  const seen = new Set<string>();
+  const cves: string[] = [];
+  for (const r of rows) {
+    const raw = `${r.external_id || ""} ${r.cve_ids || ""}`.toUpperCase();
+    for (const m of raw.matchAll(/\bCVE-\d{4}-\d{4,7}\b/g)) {
+      const id = m[0];
+      if (!seen.has(id)) {
+        seen.add(id);
+        cves.push(id);
+        if (cves.length >= cap) break;
+      }
+    }
+    if (cves.length >= cap) break;
+  }
+  if (!cves.length) return { updated: 0, date: "" };
+
+  const updateStmt = db.prepare(
+    `UPDATE kb_entries SET epss = ?, epss_date = ?
+     WHERE (UPPER(external_id) = ? OR UPPER(cve_ids) LIKE ?) AND (epss IS NULL OR epss_date < ?)`,
+  );
+  let updated = 0;
+  let latestDate = "";
+  const chunkSize = 80;
+  for (let i = 0; i < cves.length; i += chunkSize) {
+    const batch = cves.slice(i, i + chunkSize);
+    try {
+      const resp = await fetchImpl(
+        `https://api.first.org/data/v1/epss?cve=${encodeURIComponent(batch.join(","))}`,
+        { headers: { "User-Agent": "OpenHack-KB-Sync/1.0" }, signal: AbortSignal.timeout(15_000) },
+      );
+      if (!resp.ok) continue;
+      const body = (await resp.json()) as { data?: { cve?: string; epss?: string | number; date?: string }[] };
+      const items = Array.isArray(body.data) ? body.data : [];
+      if (!items.length) continue;
+      const tx = db.transaction(() => {
+        for (const item of items) {
+          const cveId = String(item.cve ?? "").trim().toUpperCase();
+          const scoreNum = Number(item.epss);
+          const dt = String(item.date ?? "").trim().slice(0, 32);
+          if (!cveId || !Number.isFinite(scoreNum)) continue;
+          const rounded = Math.round(scoreNum * 10000) / 10000;
+          const res = updateStmt.run(rounded, dt, cveId, `%${cveId}%`, dt || "9999");
+          if (res.changes > 0) updated += Number(res.changes);
+          if (dt > latestDate) latestDate = dt;
+        }
+      });
+      tx();
+    } catch {
+      // Fail-open: EPSS enrichment never blocks local KB sync.
+    }
+  }
+  return { updated, date: latestDate };
 }
 
 /**
@@ -840,6 +981,7 @@ export async function fetchNotHolyCkeEntries(
           cvss: typeof r.cvss === "number" ? r.cvss : null,
           epss: typeof r.epss === "number" ? r.epss : null,
           epss_date: String(r.epss_date ?? r.epssDate ?? ""),
+          published_at: String(r.published ?? r.published_at ?? ""),
           affected_versions: String(r.affected_versions ?? r.affectedVersions ?? "").slice(0, 240),
           kev: Boolean(r.kev),
           retrieved_at: String(r.published ?? utcNow()),
@@ -946,6 +1088,9 @@ export async function syncKb(
     }
     if (requested.has("osv") || requested.has("all")) {
       await runExternal("osv", () => fetchOsvEntries(fetchImpl));
+    }
+    if (requested.has("cisa_kev") || requested.has("ghsa") || requested.has("osv") || requested.has("epss") || requested.has("all")) {
+      await enrichEpssScores(db, fetchImpl);
     }
     if (requested.has("notholy") || requested.has("notholy_cke")) {
       if (options.notholyApiKey?.trim()) {
