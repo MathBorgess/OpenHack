@@ -88,6 +88,11 @@ const resumeRunSchema = z.object({
   resumeRecon: z.array(z.enum(["all", "katana", "nuclei", "scopesentry"])).max(4).optional(),
   /** Optional CTF mode toggle + flag prefix override applied inside PentestConsentDialog on Resume. */
   ctf: ctfConfigSchema.optional(),
+  /** A new task from one that ended, confirmed in the same PentestConsentDialog as this Resume. */
+  branch: z.object({
+    taskKey: z.string().regex(/^task-[a-f\d]{64}$/), text: z.string().trim().max(2000).optional(),
+    priority: z.number().int().min(1).max(10).optional(), confirmed: z.literal(true),
+  }).strict().optional(),
 }).strict();
 /** Switching provider/model during a live run (requires confirmed consent). */
 const switchModelSchema = z.object({
@@ -109,7 +114,7 @@ const hitlCommandSchema = z.object({
     "steer", "kill", "resume", "message", "approve_allowlist", "reject_allowlist",
     "gate_explore", "gate_deny", "gate_chaining", "gate_suggest", "gate_proceed", "gate_rerun_recon",
     "provide_otp", "request_login", "provide_session", "extend_time", "answer_operator_check", "update_invariant",
-    "batch_approve", "batch_finish", "review",
+    "batch_approve", "batch_finish", "review", "branch_from_node",
   ]),
   intent: z.string().trim().min(1).max(200).optional(),
   focus: z.string().trim().max(500).optional(),
@@ -150,7 +155,7 @@ const hitlCommandSchema = z.object({
   // batch_approve / batch_finish: human-gated exploration batch controls.
   batchId: z.string().trim().min(1).max(100).optional(),
   selectedIds: z.array(z.string().trim().min(1).max(200)).max(20).optional(),
-  // review: a Tasks page review for the running agents. taskKey is the run-scoped public key of the task.
+  // review and branch_from_node: from the Tasks page to the running agents. taskKey is the run-scoped public key of the task.
   taskKey: z.string().regex(/^task-[a-f\d]{64}$/).optional(),
   reviewIntent: z.enum(["hint", "correction", "requirement", "priority"]).optional(),
   reviewScope: z.enum(["task", "agent", "run"]).optional(),
@@ -511,7 +516,7 @@ export function startDashboard(options: DashboardOptions): Bun.Server<void> {
             if (runId && !action && method === "GET") return json({ run: await pentests.getRun(id, runId) });
             if (runId && action === "resume" && method === "POST") {
               const resumed = resumeRunSchema.safeParse(await body(request));
-              if (!resumed.success) throw new HttpError(400, "Resuming a pentest expects an empty JSON object, a model choice, or a maxTurns override.");
+              if (!resumed.success) throw new HttpError(400, "Resuming a pentest expects an empty JSON object, a model choice, a maxTurns override, or a confirmed branch.");
               return json({ run: await pentests.resumeRun(id, runId, resumed.data) }, 202);
             }
             if (runId && action === "switch-model" && method === "POST") {

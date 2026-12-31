@@ -84,6 +84,11 @@ describe("ARTEX-FULL dashboard ablation", () => {
     expect(experimentOf({
       engagement: { experiment: { preset: "artex_full", cognition: true } },
     })).toEqual({ preset: "artex_full", cognition: true });
+    // The pentest's settings can change after a run: what the run itself was started with comes first.
+    expect(experimentOf({
+      listed: { experiment: { preset: "artex_full", cognition: true } },
+      engagement: { experiment: { preset: "baseline", cognition: false } },
+    })).toEqual({ preset: "artex_full", cognition: true });
     // A genuine baseline engagement still resolves to Baseline (no Second Planner); nothing stays undefined.
     expect(experimentOf({
       engagement: { experiment: { preset: "baseline", cognition: false } },

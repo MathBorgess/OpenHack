@@ -2,12 +2,12 @@ import { expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { buildLiveSnapshot, reviewKeyOf } from "../src/harnesses/pentest/live-audit";
-import type { PentestLiveResponse, PentestRun } from "../src/shared/pentest";
+import type { PentestEvent, PentestLiveResponse, PentestRun } from "../src/shared/pentest";
 import TasksPage from "../web/src/pages/pentests/TasksPage";
 import { liveSnapshot } from "../web/src/pages/pentests/live-records";
 import { buildTaskAudit } from "../web/src/pages/pentests/task-audit";
 import { matchesTask, relatedReviews, reviewQueue } from "../web/src/pages/pentests/task-queue";
-import type { TaskReview } from "../web/src/pages/pentests/task-reviews";
+import { reviewReceipts, type TaskReview } from "../web/src/pages/pentests/task-reviews";
 
 const at = "2026-12-30T12:30:00Z";
 const run: PentestRun = { id: "run", engagementId: "eng", state: "running", startedAt: at, phase: "Review", findings: 0, model: "example" };
@@ -101,4 +101,40 @@ test("a link opens its task, and says so when the run has no such task", () => {
   expect(linked).toContain("<h2>Read errata</h2>");
   expect(linked).not.toContain("The linked task is not");
   expect(open("task-gone")).toContain("The linked task is not in this run");
+});
+
+test("a branch is offered only for a task that ended, and both tasks name each other", () => {
+  const id = "h:12345678-1234-1234-1234-123456789abc";
+  const page = (props: object, extra: PentestEvent[] = [], task = "intent:3") => {
+    const data = buildLiveSnapshot(run, false, { events: [
+      node("intent", "intent:1", "Check editions", { status: "open" }),
+      node("intent", "intent:3", "Review sample", { status: "clean" }), ...extra,
+    ] }, t => t);
+    return { data, html: renderToStaticMarkup(createElement(TasksPage, { data, live: true, stale: false, overviewHref: "#/overview",
+      taskKey: reviewKeyOf("run", "intent", task), ...props })) };
+  };
+  const action = "Branch from this task";
+  const targets = ["example.com"], resume = { targets, done: () => {} };
+  expect(page({ targets }).html).toContain(action);
+  expect(page({ live: false, resume }).html).toContain(action);
+  expect(page({}).html).not.toContain(action);
+  expect(page({ live: false }).html).not.toContain(action);
+  expect(page({ targets, stale: true }).html).not.toContain(action);
+  expect(page({ targets }, [], "intent:1").html).not.toContain(action);
+
+  const made = (status: string) => [
+    node("intent", "intent:private-branch-1", "Review sample branch 1", { status, branch_of: "intent:3", operator_priority: 7 }),
+    { at, event: "graph", op: "edge", source: "intent:private-branch-1", target: "intent:3", kind: "derived_from" },
+    { at, event: "hitl", action: "branch_from_node", id, ok: true, intent: "intent:private-branch-1", branch_of: "intent:3", text: "Try the second edition" },
+  ];
+  const { data, html } = page({ targets }, made("open"));
+  expect(JSON.stringify(data)).not.toContain("private-branch");
+  expect(html).toContain("Branched into");
+  expect(html).not.toContain(action);
+  expect(page({ targets }, made("clean")).html).toContain(action);
+  const branch = buildTaskAudit(data, liveSnapshot(data).rows).find(t => t.branchOf)!;
+  expect(branch.branchOf!.title).toBe("Review sample");
+  expect(branch.records.find(r => r.title === "Branch from a task")).toMatchObject({ status: "Accepted", guidance: { text: "Try the second edition" } });
+  expect(reviewReceipts(data.run.events).get(id)).toBe("Accepted by the run");
+  expect(page({ targets }, made("open"), "intent:private-branch-1").html).toContain("Opened by the operator from");
 });
