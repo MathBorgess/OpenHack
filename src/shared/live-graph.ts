@@ -12,6 +12,12 @@ export const liveRelations = new Map(Object.entries({
 export const liveStatuses = new Set(["pending", "claimed", "blocked", "closed", "open", "falsified", "confirmed", "approved",
   "rejected", "candidate", "validated", "clean", "found", "assisted", "expired", "unverified", "complete", "waiting", "superseded"]);
 
+/** What the record had to show before closed or disproven work was tested again. */
+export const reopenKinds = new Map([
+  ["credential", "a new credential"], ["actor", "a request from another account type"], ["result", "a different result"],
+  ["hypothesis", "a reopened hypothesis"],
+]);
+
 export function livePriority(value: unknown): number | undefined {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 99 ? value : undefined;
 }
