@@ -6,6 +6,8 @@ import type { LocalPentests } from "../harnesses/pentest/pentests";
 import { readCredentials, type CredentialProvider } from "../core/credentials";
 import { defaultKbPath, kbStats, searchKb, syncKb } from "../core/kb";
 import { engineRoot as findEngineRoot } from "../harnesses/pentest/engine";
+import { DiagnosisChanged } from "../core/mast-diagnosis";
+import { diagnosisConsent } from "../shared/mast-diagnosis";
 import { AccountError, type OpenHackAccount } from "../core/account";
 import { KeyRejectedError } from "../providers/models";
 import type { ProviderId, ProviderRef } from "../shared/providers";
@@ -27,7 +29,7 @@ export type DashboardWorkspace = Pick<LocalWorkspace,
   "getFinding" | "updateFinding" | "startScan" | "resumeScan" | "cancelScan" | "recheckScan" |
   "configureCredential" | "removeCredential" | "refreshProviders" | "listModels" | "renewClaudeCodeModels" |
   "listChats" | "getChat" | "createChat" | "sendChatMessage" | "decideChatAction" | "stopChat" | "deleteChat"
-> & Partial<Pick<LocalWorkspace, "getProjectSettings" | "updateProjectSettings" | "repositoryHosts">> & { pentests?: DashboardPentests; verifyCredential?: LocalWorkspace["verifyCredential"]; account?: DashboardAccount };
+> & Partial<Pick<LocalWorkspace, "mastDiagnoses" | "getProjectSettings" | "updateProjectSettings" | "repositoryHosts">> & { pentests?: DashboardPentests; verifyCredential?: LocalWorkspace["verifyCredential"]; account?: DashboardAccount };
 
 export type DashboardAccount = Pick<OpenHackAccount, "view" | "startSignIn" | "signOut">;
 
@@ -215,6 +217,7 @@ function routeId(value: string): string {
 
 function errorStatus(error: Error): number {
   if (error instanceof HttpError) return error.status;
+  if (error instanceof DiagnosisChanged) return 409;
   if (error instanceof DirectoryListingError) return error.status;
   if (error instanceof FolderPickerError) return error.status;
   if (error instanceof AccountError) return error.status;
@@ -437,6 +440,18 @@ export function startDashboard(options: DashboardOptions): Bun.Server<void> {
             if (!/^[a-f0-9-]{36}:[a-f0-9-]{36}:[A-Za-z0-9_-]{1,40}$/.test(key)) throw new HttpError(400, "Invalid finding key.");
             if (method !== "PATCH") throw new HttpError(405, "Method not allowed.");
             return json({ finding: await pentests.updateFinding(key, pentestInput(pentestTriagePatchSchema, await body(request))) });
+          }
+          const diagnosisMatch = path.match(/^\/api\/pentests\/([a-f0-9-]{36})\/runs\/([a-f0-9-]{36})\/mast\/diagnosis$/);
+          if (diagnosisMatch) {
+            const service = workspace.mastDiagnoses;
+            if (!service) throw new HttpError(404, "Diagnosis unavailable in this install.");
+            const [, id = "", runId = ""] = diagnosisMatch;
+            if (method === "GET") return json(await service.view(id, runId));
+            if (method !== "POST") throw new HttpError(405, "Method not allowed.");
+            const consent = diagnosisConsent.safeParse(await body(request));
+            if (!consent.success) throw new HttpError(400, "Invalid diagnosis request.");
+            server.timeout(request, 0);
+            return json(await service.generate(id, runId, consent.data));
           }
           const runFileMatch = path.match(/^\/api\/pentests\/([a-f0-9-]{36})\/runs\/([a-f0-9-]{36})\/(activity|orient|mast|live|report|findings)$/);
           if (runFileMatch) {

@@ -15,7 +15,16 @@ export interface Evidence {
   /** Public fields only. Never return the underlying object or arbitrary text from the run. */
   at?: string; record?: string;
 }
+// Only aggregate measurements with these literal names may leave the local reader.
+export const metricNames = [
+  "closures", "blocked", "resumed", "citations", "matchedSource", "assignments", "modelErrors",
+  "repeatedReceipts", "receipts", "summariesAllZero", "pressureAlerts", "beforeLimit", "atLimit",
+  "afterLimit", "earlyStops", "partialVerification", "requests", "answers", "matches", "stageChanges",
+  "citedSources", "cancelled", "failed",
+] as const;
+export type Measurements = Partial<Record<typeof metricNames[number], number | boolean>>;
 export interface Signal {
+  metrics?: Measurements;
   mode: string; level: "signal" | "context" | "clear";
   title: string; detail: string; limit: string; refs: Evidence[];
 }
@@ -24,6 +33,7 @@ export interface Mode {
 }
 export interface MastReport {
   revision: string;
+  outcome?: "complete" | "failed" | "cancelled";
   files: { file: Source; status: "read" | "missing" | "unavailable"; rows: number; invalid: number }[];
   segments: number;
   signals: (Signal & { episode: string })[];

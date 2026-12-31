@@ -22,6 +22,16 @@ Line numbers count physical lines including unreadable lines. Relative clocks ma
 
 **Parecer humano** records an independent verdict and required explanation for a run, mode, episode and source revision. Each save appends to this browser profile's local storage on this origin. The revision identifies the input bytes and reader version. It does not authenticate the author or prove integrity. Other browsers or ports do not share this history. Clearing site data removes it. Export the run's reviews as JSON before clearing storage. Avoid entering secrets and review free text before sharing. No verdict or note is sent back to the agents.
 
+### Optional provider diagnosis
+
+Local triage runs automatically. For a closed run, **Gerar diagnóstico** in Audit requests one engineering review with the provider and model shown from Settings. Check both before clicking. Provider quotas or charges may apply. Opening the page, refreshing and reading a saved review do not call a model.
+
+The provider receives the terminal outcome, source coverage counts, fixed MAST descriptions and allowlisted aggregate measurements for up to 24 episodes. One episode per represented mode is selected first, then additional examples, with alerts ahead of context within each group. Temporary evidence labels such as `E1` replace local references. Journals, file paths, run IDs, target names, findings, source code, credentials, commands, chats and human notes stay out of the model input. No tools are available. An archive with no eligible episodes requires no diagnosis.
+
+The response prioritizes up to three review hypotheses. Each includes an alternative explanation, a proposed design change, a synthetic test and an acceptance criterion. Use **Conferir evidências** to open the local episode. Validation checks the response format and reference links. A human still needs to assess the causal claim and decide what to change.
+
+The loopback route `/api/pentests/:id/runs/:runId/mast/diagnosis` reads local status on GET and accepts explicit consent bound to the current revision and provider configuration on POST. Local receipts under the engagement's `mast-reviews/` folder prevent duplicate calls. Changes to source data or a different model require a new decision. Failed or uncertain requests are never automatically replayed. Check provider usage before authorizing a retry. Generated diagnostics are stored separately from the run archive and browser-local human verdicts.
+
 ## Live and Trace Inspector
 
 Open **Pentests → run → Live** to follow the run. The starting point uses the run clock and the first available graph label. The current focus comes from recorded activity and the desired outcome comes from the first referenced ORIENT mandate. Missing goals stay empty. A request for review stays visible even while looking at an earlier event. **Review evidence** lists the current requests and links to the existing controls in Overview. Live cannot answer a request, change scope or send an instruction.
@@ -68,4 +78,4 @@ The engine writes a cycle journal, revisioned ORIENT files, worker annotations o
 
 Provider summaries are optional. The inspector only shows summaries explicitly returned by a provider, plus visible assistant replies and preambles. It does not request private thinking. The inspector adds no text length limit to available sanitized messages, summaries or structured results. List titles are previews. Existing source cuts, missing logs and provider limits cannot be reversed. The run reader retains its 256 MiB limit per transcript or planner journal and 64 MiB for stored events. Secret-like fields, credential registration arguments and opaque command bodies are withheld. Planner tool results show receipt or refusal and the amount returned. The audit view omits shell and credential tool output. Text from files is displayed as inert text.
 
-Treat the local run directory as sensitive even after redaction. Free-form prose can contain identifying details. Review it before sharing. The page makes no provider calls, changes no scope and never starts, resumes or steers a run.
+Treat the local run directory as sensitive even after redaction. Free-form prose can contain identifying details. Review it before sharing. Only an explicit diagnosis request contacts the configured model. The audit page never changes scope, starts, resumes or steers a run.
