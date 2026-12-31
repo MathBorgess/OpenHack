@@ -8,6 +8,22 @@ export interface PlanFact { text?: string; basis: PlanBasis }
 /** A bounded list that always says how many there are. */
 export interface PlanList<T> { items: T[]; total: number }
 
+/** What a run was for, taken by the engine from the notes and the target. */
+export type PlanObjectiveId = "business_goals" | "security_requirements" | "compliance_frameworks";
+export type PlanObjectives = Record<PlanObjectiveId, PlanList<PlanFact & { source?: string }>>;
+/** What the engine saw of the target. An empty list was not recorded: it never means that there is none. */
+export interface PlanInventory {
+  hosts: PlanList<string>;
+  apis: PlanList<{ host?: string; route: string }>;
+  components: PlanList<{ name: string; version?: string; source?: string }>;
+  dataClasses: PlanList<{ name: string; source?: string }>;
+  gaps: PlanList<string>;
+}
+
+/** The engine starts ARTEX-FULL only when both parts say so. Any other block runs Baseline. */
+export const planPreset = (experiment: { preset?: unknown; cognition?: unknown } | undefined): "baseline" | "artex_full" =>
+  experiment?.preset === "artex_full" && experiment.cognition === true ? "artex_full" : "baseline";
+
 /** `pending` is for a run still at work; `none` means there was nothing to check, by the engine's own count. */
 export type PlanResult = "met" | "not_met" | "pending" | "none" | "not_recorded";
 export interface PlanCriterion { result: PlanResult; detail?: string }
@@ -69,8 +85,8 @@ export const PLAN_THREAT_STATES = ["confirmed", "lead", "testing", "inconclusive
 export type PlanThreatState = (typeof PLAN_THREAT_STATES)[number];
 
 /**
- * What the engine will write when threats guide the tests (step B3, ARTEX-FULL only). No engine writes it yet, so every
- * reader treats it as optional. Each event is the whole list at that revision, and the last one counts: events survive
+ * What the engine writes when threats guide the tests (ARTEX-FULL only). Baseline and older runs have none, so every
+ * reader treats it, and each field, as optional. Each event is the whole list at that revision, and the last one counts: events survive
  * a Resume. A task names the threats it tests in its graph data, as `threat_ids`.
  *
  * It carries no state on purpose. The page works the state out from findings, tasks, probes and coverage, so an event
@@ -96,8 +112,21 @@ export interface PentestThreatModelEvent {
     route: string;
     /** Why it left the model. A retired threat stays in the list. */
     retired?: string;
+    attacker?: PlanAttacker;
+    /** Why it is plausible here. At most 3. */
+    why?: string[];
+    /** Known CVEs behind it, with what the local copy of the public lists says. At most 3. */
+    kb?: { cve: string; kev?: boolean; epss?: number }[];
+    /** Indications at most, 6 of `weaknesses_total`. They never confirm or exclude a threat. */
+    weaknesses?: { kind: PlanWeaknessKind; /** Graph node or probe. */ ref?: string; cwe?: string; cve?: string; text: string }[];
+    weaknesses_total?: number;
   }[];
 }
+
+export type PlanAttacker = "anonymous" | "user" | "second_user" | "privileged";
+export type PlanWeaknessKind = "dast" | "cve" | "hypothesis";
+/** Something that points at a threat. It has no part in the threat's state. */
+export interface PlanWeakness { kind: PlanWeaknessKind; text: string; cwe?: string; cve?: string; task?: PlanTask; /** Where else its record is. */ record?: string }
 
 /** A route group. A missing part was not recorded. */
 export interface PlanPlace { host?: string; route?: string }
@@ -127,6 +156,11 @@ export interface PlanThreat {
   /** Routes tried, when there are several. */
   checks?: { conclusive: number; total: number };
   path: Record<"attacker" | "entry" | "boundary" | "weakness" | "impact", PlanFact>;
+  /** The engine's own reading, from a recorded model. Absent when it was not recorded. */
+  attacker?: PlanAttacker;
+  why?: string[];
+  kb?: { cve: string; kev?: boolean; epss?: number }[];
+  weaknesses?: PlanList<PlanWeakness>;
   /** Records that speak against it. */
   counter: PlanFact[];
   gaps: string[];
@@ -198,6 +232,9 @@ export interface PentestRunPlan {
     accounts: { label: string; role: string }[];
     source?: boolean;
   };
+  /** Absent when the run did not record them, as in Baseline and in older runs. */
+  objectives?: PlanObjectives;
+  inventory?: PlanInventory;
   now?: {
     waiting: PlanWaiting[];
     until?: string;
@@ -264,7 +301,7 @@ export function previewPlan(input: EngagementSettings, boundaries: Pick<PlanBoun
   const none = { items: [], total: 0 };
   const roles = new Set(credentials.map(item => item.role).filter(Boolean)).size;
   const workers = input.workers ?? PENTEST_WORKERS;
-  const cognition = input.experiment?.preset === "artex_full";
+  const preset = planPreset(input.experiment), cognition = preset === "artex_full";
   const exists: Partial<Record<PlanBoundaryId, PlanFact>> = {
     ...(credentials.length ? { authentication: declared(`${credentials.length} test ${credentials.length === 1 ? "account" : "accounts"} declared`) } : {}),
     ...(roles > 1 ? { privilege: declared(`${roles} different roles declared`) } : {}),
@@ -273,7 +310,7 @@ export function previewPlan(input: EngagementSettings, boundaries: Pick<PlanBoun
     identify: workers === 1 ? "One tester" : `${workers} workers${cognition ? ". A planner chooses tasks from what recon finds" : ""}`,
   };
   return {
-    schema: 1, mode: "preview", preset: cognition ? "artex_full" : "baseline", asOf: "", partial: false, parts: 1,
+    schema: 1, mode: "preview", preset, asOf: "", partial: false, parts: 1,
     overview: { name: declared(input.name), target: declared(input.targetUrl) },
     scope: {
       recorded: false, authorizedBy: declared(input.authorization.authorizedBy), reference: declared(input.authorization.reference),

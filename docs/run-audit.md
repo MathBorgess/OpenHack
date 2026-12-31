@@ -62,7 +62,7 @@ Open **Pentests → run → Plan** to read a run of either preset as a pentest p
 
 **Data flow and trust boundaries** lists who reached what, and seven fixed boundaries. **Threats (STRIDE)** places each threat by route group and letter. Select a threat to read its path from attacker to impact, what speaks against it, what is missing, and links to its finding, its task and its trace. The links use keys that do not change when records arrive.
 
-- No engine version records threats yet. Findings, tasks and coverage are classified afterwards with `threat_catalogue.json`, and the page says **Reconstructed afterwards; it did not guide the tests.** It never predicts a threat. A route group without an attempt has a dash, which does not mean that there is no risk.
+- An ARTEX-FULL run can record its threats while it works (`threat_model`). Without that record, as in Baseline and older runs, findings, tasks and coverage are classified afterwards with `threat_catalogue.json`, and the page says **Reconstructed afterwards; it did not guide the tests.** The page never predicts a threat. A route group without an attempt has a dash, which does not mean that there is no risk.
 - A boundary answers two questions. It exists when a record shows it, and otherwise reads **Not established**. It held only when a threat on it has **No effect observed** and no other threat on it is a lead or inconclusive. **Held on some routes, others not conclusive** covers that case. **Tried, not conclusive** means that there was an attempt without a usable result.
 - A threat's state comes only from the records:
 
@@ -83,7 +83,15 @@ Open **Pentests → run → Plan** to read a run of either preset as a pentest p
 - **Not anticipated by the model** lists findings with no CWE, with a CWE that the catalogue has no rule for, or with a CWE that fits both a read and a write. Nothing is forced into a row.
 - A task linked by its weakness and route is marked **Inferred**. When it names only a path, it gets a host if exactly one host is known to have that route group. A record that kept a host without its port joins the one known address of that host, or says that the port was not recorded. Saved requests appear only as ids.
 - The page sends 200 threats, 100 flows and 50 route groups, and shows the totals. It sends more threats only when the other tables link to them. Flows from findings, callbacks and accounts come before plain mapping rows.
-- `PentestThreatModelEvent` in `src/shared/run-plan.ts` is the record that the engine will write when threats guide the tests. The page already reads it when present. It carries no state, so it cannot mark a threat as tested or closed.
+- `PentestThreatModelEvent` in `src/shared/run-plan.ts` is the shape of that record. Every field is optional to the page. It carries no state, so it cannot mark a threat as tested or closed.
+- A recorded threat also shows its attacker profile, why it is plausible, KEV and EPSS for its CVEs, and the scanner leads, CVEs and hypotheses linked to it. Those are candidates: they never change the threat's state. KEV and EPSS describe the CVE in general, not the target.
+
+### Objectives and technical inventory
+
+Both come from the last `pasta_scope` record of an ARTEX-FULL run. Without it they read **Not recorded**.
+
+- **Compliance** lists only frameworks that the notes name. A name does not mean that the run checked it.
+- **Technical inventory** lists hosts, API groups, components with the version that was seen, kinds of sensitive data, and recon gaps. Lists send up to 50 entries and show the total. An empty list reads **Not recorded**, never zero.
 
 ### Export
 
@@ -92,6 +100,7 @@ Open **Pentests → run → Plan** to read a run of either preset as a pentest p
 - The sections are: engagement overview, scope in and out, methodology and editions, rules of engagement, authorization, phases and decisions, data flow and trust boundaries, STRIDE threats with their evidence, OWASP coverage, findings, remediation and retest, cleanup, and limits and missing records. Each statement names its basis in words. A file made during a run says that it is a snapshot.
 - **OWASP coverage** counts the listed threats by state for each Top 10 category and each Web Security Testing Guide test that the threat catalogue uses. It counts threats over the page's limit too. It is never a percentage, and an id beside a threat does not mean that the test was carried out.
 - The notes given to the tester stay out unless you tick **Include the notes**. The box starts empty each time. The exclusions come from the notes, so without them the file only says how many lines read like an exclusion. The lines are found by their wording, and a list below such a line counts too. The file and the tab say that the notes may hold others.
+- Business objectives and security requirements declared in the notes follow the same choice. Without the notes, the file only says how many there are. Framework names stay in.
 - A suggested fix keeps its lines and its code, up to 4,000 characters. A longer one is marked as shortened. A finding that nobody marked reads **Open. Nobody has marked it**.
 - Recorded text is escaped. It cannot become a link, an image, HTML, a heading or another table cell. Addresses, paths and emails appear as code, because many viewers link them even when they are escaped.
 - Review the file before sharing it. Redaction covers known secrets and recognized patterns only, and a title or a task name can still describe the target.

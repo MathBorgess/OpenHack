@@ -43,7 +43,7 @@ const sources = (hostile: string, more: Partial<PlanSources> = {}): PlanSources 
     name: `Shop ${hostile}`, targetUrl: "https://shop.example.test/", authorization: { authorizedBy: `Jordan Lee ${hostile}`, reference: hostile }, scope: ["shop.example.test"], headers: [],
     rules: { destructive: false, scanners: true, acceptInvalidTls: false, maxRequestsPerSecond: 5, notes: "" }, credentials: [{ label: hostile, role: hostile }], budget: { minutes: 120, usd: 200 }, workers: 4, poc: "required",
   } as unknown as PlanSources["engagement"],
-  setup: { scope: ["shop.example.test"], context: { notes: `Out of scope: /billing\nNOTECANARY ${hostile}`, sourcePath: "" }, experiment: { preset: "artex_full" } },
+  setup: { scope: ["shop.example.test"], context: { notes: `Out of scope: /billing\nNOTECANARY ${hostile}`, sourcePath: "" }, experiment: { preset: "artex_full", cognition: true } },
   events: [
     { at, event: "phase", text: "starting sandbox" }, { at, event: "asset", url: "https://shop.example.test/orders/7", path: "/orders/7", status: 200, source: "katana" },
     { event: "graph", op: "node", kind: "intent", id: "intent:a", label: `Task ${hostile}`, data: { status: "clean", target_cwe: "CWE-918", focus: "POST /orders" } },
@@ -190,4 +190,22 @@ test("the export asks for the notes again each time it opens", async () => {
   // The only way to open it clears the choice first.
   expect(source.match(/setOpen\(true\)/g)).toHaveLength(1);
   expect(source).toContain("setNotes(false); setOpen(true);");
+});
+
+test("the file holds the objectives, the inventory and the engine's reading, inert, and keeps text from the notes out by default", () => {
+  const events = (hostile: string) => [
+    { event: "pasta_scope", objectives: { business_goals: [{ text: `GOALCANARY ${hostile}`, basis: "declared", source: `SOURCECANARY ${hostile}` }, { text: `Sells ${hostile}`, basis: "inferred", source: hostile }],
+      security_requirements: [], compliance_frameworks: [{ text: `LGPD ${hostile}`, basis: "declared", source: "SOURCECANARY" }] },
+      inventory: { hosts: [{ host: "shop.example.test" }], apis: [{ route: "/api" }], components: [{ name: `nginx ${hostile}`, version: `1.2 ${hostile}`, source: hostile }], data_classes: [{ name: `Email ${hostile}` }], gaps: [{ text: `Gap ${hostile}` }], totals: { hosts: 7 } } },
+    { event: "threat_model", at, revision: 1, catalogue: 1, total: 1, threats: [{ id: "threat:aaaaaa", rule: "ssrf", route: "/import", attacker: "user", why: [`Why ${hostile}`], kb: [{ cve: "CVE-2024-12345", kev: true }], weaknesses: [{ kind: "cve", cve: "CVE-2024-12345", text: `Old ${hostile}` }] }] },
+  ];
+  const plan = (hostile: string) => buildRunPlan(sources("text", { events: events(hostile) as never }));
+  const file = planMarkdown(plan("text")), chosen = planMarkdown(plan("text"), { notes: true });
+  for (const text of ["#### Compliance\n\n- LGPD text (Declared)", "#### Security requirements\n\nNot recorded (Unknown)", "1 declared in the notes, not in this file.", "Sells text (Inferred). Source: text", "version 1.2 text (Observed)", "1 of 7 shown.", "Gap text (Observed)",
+    "**Attacker profile:** A signed-in user (Inferred)", "**Why it is plausible:** Why text (Inferred)", "listed in KEV, so exploited somewhere, EPSS not recorded", "**Linked weakness, candidate:** Known CVE: Old text · CVE-2024-12345 (Inferred)"]) expect(file).toContain(text);
+  expect(file).not.toMatch(/GOALCANARY|SOURCECANARY|Reconstructed afterwards/);
+  expect(chosen).toContain("GOALCANARY text (Declared). Source: SOURCECANARY text");
+  const shape = (hostile: string) => [...render(planMarkdown(plan(hostile), { notes: true })).matchAll(/<(\/?(?!code|strong)\w+)/g)].map((match) => match[1]).join(" ");
+  for (const hostile of HOSTILE) expect([hostile, shape(hostile) === shape("text")]).toEqual([hostile, true]);
+  expect(planMarkdown(buildRunPlan(sources("text")))).toContain("### Technical inventory\n\nNot recorded.");
 });

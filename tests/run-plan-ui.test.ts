@@ -18,7 +18,7 @@ const sources = (preset: "baseline" | "artex_full", more: Partial<PlanSources> =
     authorization: { authorizedBy: "Jordan Lee", reference: "" }, rules: { destructive: false, scanners: true, acceptInvalidTls: false, maxRequestsPerSecond: 5, notes: "" },
     scope: ["*.example.test"], credentials: [], budget: { minutes: 120, usd: 200 }, workers: 4, poc: "required",
   } as unknown as PlanSources["engagement"],
-  setup: { scope: ["*.example.test"], context: { notes: "Out of scope: /billing", sourcePath: "" }, experiment: { preset } }, ...more,
+  setup: { scope: ["*.example.test"], context: { notes: "Out of scope: /billing", sourcePath: "" }, experiment: { preset, cognition: preset === "artex_full" } }, ...more,
 });
 const html = (input: PlanSources) => renderToStaticMarkup(createElement(PlanPanels, { plan: buildRunPlan(input), id: "p", runId: "r" }));
 const events = [
@@ -228,4 +228,29 @@ test("the table is the default, and the view stays in the links", () => {
   const empty = renderToStaticMarkup(createElement(PlanPanels, { plan: buildRunPlan(sources("baseline")), id: "p", runId: "r", view: "diagram" }));
   expect(empty).toContain("<caption>Trust boundaries</caption>");
   expect(empty).not.toContain("view=diagram\">Diagram");
+});
+
+const model = { at, event: "threat_model", revision: 2, catalogue: 1, total: 1, threats: [{ id: "threat:aaaaaa", rule: "sql-injection", host: "www.example.test", route: "/search", attacker: "second_user",
+  why: ["<img src=x> takes text"], kb: [{ cve: "CVE-2024-12345", kev: false, epss: 0.0002 }], weaknesses: [{ kind: "dast", ref: "probe:0001", text: "<b>Slow answer</b>" }], weaknesses_total: 9 }] };
+const scope = { at, event: "pasta_scope", objectives: { business_goals: [{ text: "<b>Sell</b> books", basis: "inferred", source: "Routes" }], security_requirements: [], compliance_frameworks: [] },
+  inventory: { hosts: [{ host: "www.example.test" }], apis: Array.from({ length: 12 }, (_, i) => ({ route: `/r${i}x` })), components: [{ name: "nginx" }], data_classes: [], gaps: [], totals: { apis: 90 } } };
+
+test("objectives, inventory and the engine's reading of a threat show their basis, and a recorded model has no banner", () => {
+  const plan = buildRunPlan(sources("artex_full", { events: [scope, model], report: threatReport })), page = renderToStaticMarkup(createElement(PlanPanels, { plan, id: "p", runId: "r" }));
+  expect(page).not.toContain("Reconstructed afterwards");
+  expect(page).toContain("1 threat recorded by the engine, revision 2.");
+  expect(page).toMatch(/<dt>Compliance<\/dt><dd><span>Not recorded<\/span>/);
+  expect(page).toMatch(/<dt>Sensitive data<\/dt><dd><span>Not recorded<\/span>/);
+  for (const text of ["&lt;b&gt;Sell&lt;/b&gt; books", "version not recorded", "Show 4 more", "12 of 90 shown."]) expect(page).toContain(text);
+  expect(page).not.toMatch(/<(?:button|input|form|img|b)\b|\b(?:secure|safe|100%|passed|covered)\b/i);
+  const sheet = (threatKey: string) => renderToStaticMarkup(createElement(ThreatSheet, { plan, id: "p", runId: "r", threatKey }));
+  const detail = sheet("th-aaaaaa");
+  for (const text of ["Another signed-in user", "&lt;img src=x&gt; takes text", "CVE-2024-12345: not in the local copy of KEV, EPSS below 0.001", "Scanner lead: &lt;b&gt;Slow answer&lt;/b&gt;", "1 of 9 shown.", "They do not confirm or exclude the threat."]) expect(detail).toContain(text);
+  // A threat that only appeared in the records has no reading from the engine.
+  expect(sheet(plan.model.threats.items.find((item) => item.origin === "reconstructed")!.key)).toMatch(/<dt>Attacker profile<\/dt><dd><span>Not recorded/);
+});
+
+test("a run without those events says so, once per section", () => {
+  expect(html(sources("baseline")).match(/Not recorded\. Baseline does not keep this\./g)).toHaveLength(2);
+  expect(html(sources("artex_full", { active: true, events: [] })).match(/Not recorded yet\./g)).toHaveLength(2);
 });
