@@ -221,7 +221,7 @@ test("the file follows the seven stages of PASTA, and holds the impact, the orde
   const chosen = file("text"), without = file("text", false);
   expect([...chosen.matchAll(/^# PASTA (\d) of 7: (.+)$/gm)].map((match) => `${match[1]} ${match[2]}`)).toEqual(["1 Objectives", "2 Technical scope", "3 Application decomposition", "4 Threat analysis", "5 Vulnerabilities and weaknesses", "6 Attack modeling", "7 Risk and impact"]);
   expect([...chosen.matchAll(/^## (\d+)\./gm)].map((match) => Number(match[1]))).toEqual(Array.from({ length: 17 }, (_, index) => index + 1));
-  for (const text of ["- Any of these: Root text. **Being tested** (Observed)\n  - Step: Step text. **Not tested** (Observed)", "CAPEC: CAPEC-1 text", "1 of 3 recorded trees shown.", "**Business consequence:** An account reads another account's object (Inferred). Threat T1", "See T1 in section 11",
+  for (const text of ["- Any of these: Root text. **Being tested** (Inferred)\n  - Step: Step text. **Not tested** (Inferred)", "CAPEC: CAPEC-1 text", "1 of 3 recorded trees shown.", "**Business consequence:** An account reads another account's object (Inferred). Threat T1", "See T1 in section 11",
     "**Position 1:** Open. Confirmed by the validator. CVSS 4.0 8.2, rated high.", "**Cleanup pending** (Inferred). Stated by the tester: Made text (Inferred)", "### Risk not ruled out", "Retest inconclusive, so the risk stays open: 502 text (Observed)", "**Frameworks that the notes name:** LGPD text (Declared)"]) expect(chosen).toContain(text);
   expect(chosen).toContain("GOALCANARY");
   expect(without).not.toContain("GOALCANARY");

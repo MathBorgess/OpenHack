@@ -3,10 +3,13 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { buildRunPlan, type PlanSources } from "../src/harnesses/pentest/run-plan";
 import type { PentestRun } from "../src/shared/pentest";
+import type { PlanTree } from "../src/shared/run-plan";
 import type { PentestRunActivity } from "../src/shared/pentest";
 import { TraceTab } from "../web/src/pages/pentests/PentestRunPage";
 import FlowDiagram, { flowDiagram, layout } from "../web/src/pages/pentests/FlowDiagram";
 import { PlanContent, PlanPanels } from "../web/src/pages/pentests/PlanPage";
+import { planMarkdown } from "../web/src/pages/pentests/plan-markdown";
+import { treeSummary } from "../web/src/pages/pentests/plan-parts";
 import { ThreatDetail, ThreatDrawer, ThreatSheet } from "../web/src/pages/pentests/PlanThreats";
 import { RUN_TABS } from "../web/src/pages/pentests/routes";
 
@@ -266,8 +269,8 @@ test("a confirmed finding shows its impact by basis, its place in the order, the
   const page = html(sources("artex_full", risk));
   for (const title of ["Order of the fixes", "Changes on the target", "Residual risk"]) expect(page).toContain(`>${title}</h2>`);
   for (const text of ["8.2. Vector worked out by a rule from the finding&#x27;s text", "Security requirements: <span>A search never leaks an order</span> <span class=\"plan-basis plan-basis-declared\">", "Linked by the words search, leak, order", "whether this finding breaks one",
-    "All of these: &lt;img src=x&gt; <strong>Being tested</strong>", "Needs: A session <strong>Met</strong>", "First, because no other finding ranks above it.", "Undone, according to the tester", "Cleanup not known", "Seen in a request: Order written",
-    "Retest inconclusive, so the risk stays open: The target answered 502", "Open. Nobody has marked it", "Repudiation, on every route group: Not verifiable from here."]) expect(page).toContain(text);
+    "All of these: &lt;img src=x&gt; <strong>Being tested</strong>", "Needs: A session <strong>Met</strong>", "First, because no other finding listed here ranks above it.", "Undone, according to the tester", "Cleanup not known", "Seen in a request: Order written",
+    "Retest inconclusive, so the risk stays open: The target answered 502", "Open. Nobody has marked it", "Repudiation, on every route group without a threat of its own: Not verifiable from here."]) expect(page).toContain(text);
   expect(page).not.toMatch(/<(?:button|input|form|img|b)\b|\b(?:secure|safe|100%|passed|covered|verified|zero risk|fixed)\b/i);
 });
 
@@ -278,4 +281,23 @@ test("a run with no finding still has its residual risk, in both presets, finish
     expect(page).toContain("No change was recorded. This does not mean that nothing changed.");
     expect(page).not.toMatch(/\b(?:secure|safe|no risk remains|zero risk)\b/i);
   }
+});
+
+test("the residual risk keeps an unproven finding beside a confirmed one, and says what it does not list", () => {
+  const finding = (id: string, more = {}) => ({ id, title: `Search ${id}`, severity: "high", validation: "validated", cwe: "CWE-89", endpoint: "GET https://www.example.test/search", ...more });
+  const loose = Array.from({ length: 203 }, (_, index) => finding(`U${index}`, { cwe: "", validation: "uncertain" }));
+  const input = sources("artex_full", { events: [{ ...model, total: 12 }], report: { findings: [finding("F1")], unproven: [finding("F2", { validation: "uncertain" }), ...loose], rejected: [] } });
+  const page = html(input), part = page.slice(page.indexOf('id="plan-residual"')), file = planMarkdown(buildRunPlan(input));
+  for (const text of ["Search F2. Not proven, under a threat that another finding confirmed.", "3 more findings outside the threat model are not listed here.", "11 recorded threats not listed here"]) {
+    expect(part).toContain(text);
+    expect(file.slice(file.indexOf("## 16."))).toContain(text);
+  }
+});
+
+test("empty records are not announced as recorded, and evidence that is still open speaks against nothing", () => {
+  const empty = planMarkdown(buildRunPlan(sources("artex_full", { events: [{ event: "pasta_scope", objectives: { business_goals: [] }, inventory: { hosts: [] } }, { event: "attack_tree", total: 0, trees: [] }], report: threatReport })));
+  for (const text of ["Objectives: not recorded.", "Inventory: not recorded", "Attack trees: not recorded"]) expect(empty.slice(0, empty.indexOf("# PASTA 1"))).toContain(text);
+  const node = (text: string, more: object) => ({ text, children: [], ...more });
+  const tree = { nodes: [node("Guess", { type: "step", state: "falsified", children: [node("Open answer", { type: "evidence", state: "inconclusive" }), node("Refused", { type: "evidence", state: "confirmed" })] })], total: 3, capec: [], attack: [] } as PlanTree;
+  expect(treeSummary(tree).disproven[0]!.counter.map(({ node }) => node.text)).toEqual(["Refused"]);
 });
