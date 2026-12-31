@@ -40,7 +40,8 @@ test("both presets render the whole plan, with its cautions and no control over 
     expect(page).toMatch(/Approved on this computer[^<]*declared authorizer: Jordan Lee/);
     expect(page).toContain("Reported without validation");
     expect(page).toContain("Vector origin not recorded");
-    expect(page).toContain("Replaced");
+    expect(page).toContain("Superseded");
+    expect(page).not.toMatch(/\breplaced\b/i);
     expect(page).toContain("&lt;img src=x");
     expect(page).not.toMatch(/<(?:button|input|form|img)\b/);
     expect(page).not.toMatch(/\b(?:secure|safe|100%|passed)\b/i);

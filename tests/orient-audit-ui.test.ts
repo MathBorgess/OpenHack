@@ -76,7 +76,7 @@ test("audit renders a redacted record as inert text, even with an incomplete sna
   const record = {
     cycleId: "reason:cyc-1", round: 1, at, status: "decision", orientRev: 2, assessment: "<script>hostile()</script>",
     proposedCount: 5, acceptedIntents: ["intent:a"], refusedIntents: [{ intent: "intent:b", reason: "Duplicate proposal", rule: "duplicate" }],
-    steered: ["intent:c"], killed: ["intent:d"], superseded: [], reopened: ["intent:e"], turns: [], evoiTop: [],
+    steered: ["intent:c"], killed: ["intent:d"], superseded: [], reopened: ["intent:e"], merged: [], turns: [], evoiTop: [],
   };
   const audit: PentestRunOrientAudit = {
     available: true, partial: true, cycles: [record, {
