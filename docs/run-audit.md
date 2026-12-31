@@ -46,6 +46,18 @@ Open **Pentests → run → Live** to follow the run. The starting point uses th
 
 The ARTEX audit clock records UTC for new transcript events. Baseline keeps its existing format. Live retains undated events for inspection and omits them from timed replay. Old timestamps can have only second precision. The reader groups events that share a timestamp. Unknown result times stay out of historical frames. Elapsed testing time can exclude pauses and cannot establish a UTC timestamp.
 
+## Plan
+
+Open **Pentests → run → Plan** to read a run of either preset as a pentest plan: scope and rules, what happens now or how it ended, seven phases with an entry and an exit, decisions, findings and fixes, and limits. The page has no run controls. The local API serves it at `GET /api/pentests/:id/runs/:runId/plan`.
+
+- Each statement shows its basis. **Observed** comes from an engine record. **Inferred** comes from a model or a rule. **Declared** comes from what someone typed. **Unknown** means that nothing was recorded.
+- A phase shows **Met** only when the run recorded the signal for it. A missing signal shows **Not recorded**, never a pass. A task counts as closed with a verdict only when the verdict cites evidence. Baseline records no verdict per task.
+- A recon gate that timed out shows **Not reviewed**. An approved host shows that it was approved on this computer, beside the declared authorizer. The record does not identify the person who clicked.
+- A host or path excluded in the notes is an instruction to the tester. The proxy does not block it.
+- A finding is **Confirmed** only when the validator confirmed it. **Marked resolved** is set by hand and is not a retest.
+- While a run works, the page uses the events in memory and never reads its container. Tools, traffic and coverage appear when the run finishes. After a Resume, some records describe only the first or the last part, and the page says which.
+- Commands, request and response bodies, proof output, query strings, usernames and passwords are not sent to the page. The run's raw error stays in Overview.
+
 ## Tasks and human review
 
 Open **Pentests → run → Tasks**. The review queue and its graph use the same sanitized snapshot as Live. The queue starts in descending order of recorded priority. Missing priorities sort last. A task stays selected as its rank changes.

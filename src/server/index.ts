@@ -35,7 +35,7 @@ export type DashboardAccount = Pick<OpenHackAccount, "view" | "startSignIn" | "s
 
 export type DashboardPentests = Pick<LocalPentests,
   "list" | "get" | "create" | "update" | "remove" | "runs" | "getRun" | "startRun" | "cancelRun" |
-  "findings" | "updateFinding" | "setup" | "startDocker" | "prepare" | "runOrientAudit" | "runMastAudit" | "runLive" | "runActivity" | "reportMarkdown" | "runFindings" | "resumeRun" | "switchRunModel" |
+  "findings" | "updateFinding" | "setup" | "startDocker" | "prepare" | "runOrientAudit" | "runMastAudit" | "runLive" | "runPlan" | "runActivity" | "reportMarkdown" | "runFindings" | "resumeRun" | "switchRunModel" |
   "answerSoundwave" | "hitlCommand" | "revertModelFallback" | "reachable"
 >;
 
@@ -460,11 +460,12 @@ export function startDashboard(options: DashboardOptions): Bun.Server<void> {
             server.timeout(request, 0);
             return json(await service.generate(id, runId, consent.data));
           }
-          const runFileMatch = path.match(/^\/api\/pentests\/([a-f0-9-]{36})\/runs\/([a-f0-9-]{36})\/(activity|orient|mast|live|report|findings)$/);
+          const runFileMatch = path.match(/^\/api\/pentests\/([a-f0-9-]{36})\/runs\/([a-f0-9-]{36})\/(activity|orient|mast|live|plan|report|findings)$/);
           if (runFileMatch) {
             const [, id = "", runId = "", what] = runFileMatch;
             if (method !== "GET") throw new HttpError(405, "Method not allowed.");
             if (what === "live") return json(await pentests.runLive(id, runId));
+            if (what === "plan") return json({ plan: await pentests.runPlan(id, runId) });
             if (what === "mast") return json(await pentests.runMastAudit(id, runId));
             if (what === "orient") return json(await pentests.runOrientAudit(id, runId));
             if (what === "activity") return json({ activity: await pentests.runActivity(id, runId) });
