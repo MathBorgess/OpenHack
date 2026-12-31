@@ -254,3 +254,28 @@ test("a run without those events says so, once per section", () => {
   expect(html(sources("baseline")).match(/Not recorded\. Baseline does not keep this\./g)).toHaveLength(2);
   expect(html(sources("artex_full", { active: true, events: [] })).match(/Not recorded yet\./g)).toHaveLength(2);
 });
+
+const risk = { events: [
+  { ...scope, objectives: { ...scope.objectives, security_requirements: [{ text: "A search never leaks an order", basis: "declared" }], compliance_frameworks: [{ text: "LGPD", basis: "declared" }] } }, model,
+  { at, event: "attack_tree", total: 1, trees: [{ threat: "threat:aaaaaa", goal: "Read <b>orders</b>", nodes: [{ id: "a", type: "and", text: "<img src=x>", state: "testing" }, { id: "b", parent: "a", type: "precondition", text: "A session", state: "met" }] }] },
+  { at, event: "target_change", id: "c", kind: "declared", text: "<b>Made an account</b>", cleanup: "undone_claimed" }, { at, event: "target_change", id: "d", kind: "observed", text: "Order written" },
+], report: { findings: [{ id: "F001", title: "Search leaks every order", severity: "high", validation: "validated", cwe: "CWE-89", endpoint: "GET https://www.example.test/search", cvss4: { score: 8.2, origin: "rule" } }], unproven: [], rejected: [],
+  retests: [{ issue_id: "old-1", result: "inconclusive", reason: "The target answered 502" }] } };
+
+test("a confirmed finding shows its impact by basis, its place in the order, the changes and what stays open", () => {
+  const page = html(sources("artex_full", risk));
+  for (const title of ["Order of the fixes", "Changes on the target", "Residual risk"]) expect(page).toContain(`>${title}</h2>`);
+  for (const text of ["8.2. Vector worked out by a rule from the finding&#x27;s text", "Security requirements: <span>A search never leaks an order</span> <span class=\"plan-basis plan-basis-declared\">", "Linked by the words search, leak, order", "whether this finding breaks one",
+    "All of these: &lt;img src=x&gt; <strong>Being tested</strong>", "Needs: A session <strong>Met</strong>", "First, because no other finding ranks above it.", "Undone, according to the tester", "Cleanup not known", "Seen in a request: Order written",
+    "Retest inconclusive, so the risk stays open: The target answered 502", "Open. Nobody has marked it", "Repudiation, on every route group: Not verifiable from here."]) expect(page).toContain(text);
+  expect(page).not.toMatch(/<(?:button|input|form|img|b)\b|\b(?:secure|safe|100%|passed|covered|verified|zero risk|fixed)\b/i);
+});
+
+test("a run with no finding still has its residual risk, in both presets, finished or live", () => {
+  for (const preset of ["baseline", "artex_full"] as const) for (const active of [false, true]) {
+    const page = html(sources(preset, { active, events: [], report: active ? undefined : { findings: [], unproven: [], rejected: [] } })), part = page.slice(page.indexOf('id="plan-residual"'));
+    for (const text of ["Open confirmed risk", "Risk not ruled out", "What the run could not see", "The two groups below still apply.", "none was ruled out", "Fewer than two test accounts"]) expect(part).toContain(text);
+    expect(page).toContain("No change was recorded. This does not mean that nothing changed.");
+    expect(page).not.toMatch(/\b(?:secure|safe|no risk remains|zero risk)\b/i);
+  }
+});

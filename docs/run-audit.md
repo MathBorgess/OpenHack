@@ -48,7 +48,7 @@ The ARTEX audit clock records UTC for new transcript events. Baseline keeps its 
 
 ## Plan
 
-Open **Pentests → run → Plan** to read a run of either preset as a pentest plan: scope and rules, what happens now or how it ended, seven phases with an entry and an exit, decisions, findings and fixes, and limits. The page has no run controls. The local API serves it at `GET /api/pentests/:id/runs/:runId/plan`.
+Open **Pentests → run → Plan** to read a run of either preset as a pentest plan: scope and rules, what happens now or how it ended, seven phases with an entry and an exit, decisions, findings with their impact, the order of the fixes, changes on the target, residual risk, and limits. The page has no run controls. The local API serves it at `GET /api/pentests/:id/runs/:runId/plan`.
 
 - Each statement shows its basis. **Observed** comes from an engine record. **Inferred** comes from a model or a rule. **Declared** comes from what someone typed. **Unknown** means that nothing was recorded.
 - A phase shows **Met** only when the run recorded the signal for it. A missing signal shows **Not recorded**, never a pass. A task counts as closed with a verdict only when the verdict cites evidence. Baseline records no verdict per task.
@@ -93,11 +93,20 @@ Both come from the last `pasta_scope` record of an ARTEX-FULL run. Without it th
 - **Compliance** lists only frameworks that the notes name. A name does not mean that the run checked it.
 - **Technical inventory** lists hosts, API groups, components with the version that was seen, kinds of sensitive data, and recon gaps. Lists send up to 50 entries and show the total. An empty list reads **Not recorded**, never zero.
 
+### Impact, order of the fixes and residual risk
+
+- **Impact** opens under a confirmed finding. The asset is **Observed** when the route answered during the run. Data is a kind that the inventory recorded on the same route group, which does not show that it leaked. An objective or requirement is linked when it shares at least two words with the finding, and those words are shown. Frameworks are only named. The consequence is the wording of the threat catalogue, marked **Inferred**. The tester's free text about impact is not sent to the page.
+- **CVSS** shows the vector and who wrote it when the report says so (`cvss4.origin`: `validator` or `rule`). Otherwise it reads **Vector origin not recorded**.
+- **Order of the fixes** compares one factor at a time: the mark set by hand, certainty, rating, proof, who can reach it, declared objectives, exact CVSS score, severity, then id. Each position names the factor that decided it. A score counts only when the validator confirmed the finding. An issue that a retest reproduced counts as open. The order changes no severity.
+- **Attack tree** comes from the last `attack_tree` record. The state of a step is not a verdict on the threat.
+- **Changes on the target** come from `target_change` records. What the tester says is **Inferred**, and a write seen in a request is **Observed**. Cleanup reads **Undone, according to the tester**, **Cleanup pending** or **Cleanup not known**. Nobody checks it.
+- **Residual risk** always shows, also for a run without a finding. It has open confirmed risk, risk not ruled out, and what the run could not see. A confirmed finding leaves the first group only when it is marked resolved and a retest did not reproduce it. Retests of issues from earlier runs stay in the list while they are inconclusive.
+
 ### Export
 
 **Export plan** saves one Markdown file, `openhack-plan-<run id>.md`. The browser builds it from the same object that the tab shows, so nothing is sent, written on the server or changed in the run. The engine's own `report.md` stays as it is and remains the place for requests, responses and proofs.
 
-- The sections are: engagement overview, scope in and out, methodology and editions, rules of engagement, authorization, phases and decisions, data flow and trust boundaries, STRIDE threats with their evidence, OWASP coverage, findings, remediation and retest, cleanup, and limits and missing records. Each statement names its basis in words. A file made during a run says that it is a snapshot.
+- The file follows the seven stages of PASTA. A table at the top says what the run has for each one. (1) Engagement overview, scope in and out, objectives, methodology and editions, rules, authorization. (2) Technical inventory. (3) Data flow and trust boundaries. (4) STRIDE threats with their evidence. (5) OWASP coverage and findings. (6) Attack trees, then phases and decisions. (7) Business impact, remediation in order and retest, cleanup and changes, residual risk, limits and missing records. Each statement names its basis in words. A file made during a run says that it is a snapshot.
 - **OWASP coverage** counts the listed threats by state for each Top 10 category and each Web Security Testing Guide test that the threat catalogue uses. It counts threats over the page's limit too. It is never a percentage, and an id beside a threat does not mean that the test was carried out.
 - The notes given to the tester stay out unless you tick **Include the notes**. The box starts empty each time. The exclusions come from the notes, so without them the file only says how many lines read like an exclusion. The lines are found by their wording, and a list below such a line counts too. The file and the tab say that the notes may hold others.
 - Business objectives and security requirements declared in the notes follow the same choice. Without the notes, the file only says how many there are. Framework names stay in.

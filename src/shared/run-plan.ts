@@ -68,6 +68,13 @@ export interface PlanFinding {
   provisional: boolean;
   cwe?: string;
   cvss?: number;
+  vector?: string;
+  /** Who wrote the vector. Absent when the run did not say. */
+  cvssOrigin?: "validator" | "rule";
+  /** What a later run of its proof showed. It never changes the status or the mark. */
+  retest?: PlanRetest;
+  /** For a confirmed finding only. */
+  impact?: PlanImpact;
   status: "confirmed" | "unvalidated" | "unproven" | "rejected";
   /** The engine ran the proof and it worked. */
   proven: boolean;
@@ -76,6 +83,47 @@ export interface PlanFinding {
   fix?: string;
   /** `fix` is only the start of the recorded text. */
   fixCut?: boolean;
+}
+
+export interface PlanRetest { result: "reproduced" | "not_reproduced" | "inconclusive"; reason?: string }
+/** What a confirmed finding means. Each part has its own basis: inferred, declared, then observed. */
+export interface PlanImpact {
+  /** The threats it stands under, in the catalogue's words. Inferred. */
+  consequence: { threat: string; text: string }[];
+  /** Linked only by words they share, which are listed. The basis is that of the objective itself. */
+  objectives: { id: PlanObjectiveId; text: string; basis: PlanBasis; words: string[] }[];
+  asset: PlanFact;
+  /** Kinds of data that the inventory recorded on the same route group. */
+  data: string[];
+}
+/** One position in the order of the fixes. */
+export interface PlanFix { /** Its place in `findings.items`. */ finding: number; why: string[]; /** Why it comes after the one before it. */ below?: string }
+
+export const PLAN_TREE_TYPES = ["and", "or", "precondition", "step", "evidence"] as const;
+export const PLAN_TREE_STATES = ["met", "missing", "testing", "confirmed", "falsified", "inconclusive", "superseded", "not_tested"] as const;
+export interface PlanTreeNode {
+  text: string;
+  type?: (typeof PLAN_TREE_TYPES)[number];
+  /** As the engine recorded it. It is not a verdict on the threat. */
+  state?: (typeof PLAN_TREE_STATES)[number];
+  task?: PlanTask;
+  record?: string;
+  children: PlanTreeNode[];
+}
+export interface PlanTree { goal?: string; nodes: PlanTreeNode[]; total: number; capec: string[]; attack: string[] }
+
+/** Something the run changed on the target. */
+export interface PlanChange {
+  at: string;
+  text: string;
+  /** `stated` by the tester, or `seen` in a request. */
+  kind?: "stated" | "seen";
+  place?: string;
+  /** Nobody checks a cleanup, so no value says that it is done. */
+  cleanup: "undone_claimed" | "pending" | "unknown";
+  worker?: string;
+  task?: PlanTask;
+  probe?: string;
 }
 
 export type PlanStride = "S" | "T" | "R" | "I" | "D" | "E";
@@ -161,6 +209,7 @@ export interface PlanThreat {
   why?: string[];
   kb?: { cve: string; kev?: boolean; epss?: number }[];
   weaknesses?: PlanList<PlanWeakness>;
+  tree?: PlanTree;
   /** Records that speak against it. */
   counter: PlanFact[];
   gaps: string[];
@@ -180,6 +229,8 @@ export interface PlanThreatModel {
   /** `reconstructed`: classified afterwards from findings and coverage. It did not guide the tests. */
   source: "recorded" | "reconstructed";
   revision?: number;
+  /** Attack trees recorded, and how many belong to a threat of this model. Absent when none was recorded. */
+  trees?: { linked: number; total: number };
   /** Threats the engine found, those over its limit, and entries this version could not read. */
   listed?: number;
   untracked?: number;
@@ -250,6 +301,14 @@ export interface PentestRunPlan {
   decisions: PlanList<PlanDecision>;
   guardrailBlocks: number;
   findings: PlanList<PlanFinding>;
+  /** Every finding that was not rejected, in the order to fix. */
+  fixes: PlanList<PlanFix>;
+  /** Absent when the run recorded no change on the target, which does not mean that there was none. */
+  changes?: PlanList<PlanChange>;
+  /** Retests of issues that are not among this run's findings. */
+  earlier?: PlanList<PlanRetest & { issue?: string }>;
+  /** What this run could not see or did not try. Absent in a preview. */
+  gaps?: PlanFact[];
   /** Absent while the run works: these are written when it ends. */
   limits?: PlanFact[];
   /** Absent until the run has a report. */
@@ -327,7 +386,7 @@ export function previewPlan(input: EngagementSettings, boundaries: Pick<PlanBoun
       source: "reconstructed", editions: { wstg: "", top10: "", credit: "" }, standards: { top10: [], wstg: [], unmapped: 0 }, flows: none, matrix: none, threats: none, states: {}, unanticipated: none, unplaced: { attempts: 0, tasks: 0 },
       boundaries: boundaries.map(item => ({ ...item, exists: exists[item.id] ?? { basis: "unknown" }, held: "not_tested", threats: 0, crossed: [] })),
     },
-    decisions: none, guardrailBlocks: 0, findings: none,
+    decisions: none, guardrailBlocks: 0, findings: none, fixes: none,
     missing: [...(credentials.length < 2 ? ["A second test account. Without one, access between two accounts cannot be compared."] : []), ...PLAN_NEVER_RECORDED],
   };
 }

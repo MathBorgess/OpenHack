@@ -209,3 +209,26 @@ test("the file holds the objectives, the inventory and the engine's reading, ine
   for (const hostile of HOSTILE) expect([hostile, shape(hostile) === shape("text")]).toEqual([hostile, true]);
   expect(planMarkdown(buildRunPlan(sources("text")))).toContain("### Technical inventory\n\nNot recorded.");
 });
+
+test("the file follows the seven stages of PASTA, and holds the impact, the order, the trees, the changes and the residual risk", () => {
+  const more = (hostile: string): Partial<PlanSources> => ({ events: [
+    { event: "pasta_scope", objectives: { business_goals: [], security_requirements: [{ text: `GOALCANARY orders stay private to customers ${hostile}`, basis: "declared" }], compliance_frameworks: [{ text: `LGPD ${hostile}`, basis: "declared" }] }, inventory: { data_classes: [{ name: `Email ${hostile}`, source: "/orders" }] } },
+    { event: "threat_model", at, revision: 1, catalogue: 1, total: 1, threats: [{ id: "threat:aaaaaa", rule: "object-read", host: "shop.example.test", route: "/orders" }] },
+    { event: "attack_tree", total: 3, trees: [{ threat: "threat:aaaaaa", goal: `Goal ${hostile}`, nodes: [{ id: "a", type: "or", text: `Root ${hostile}`, state: "testing" }, { id: "b", parent: "a", type: "step", text: `Step ${hostile}`, state: "not_tested" }], capec: [{ id: "CAPEC-1", name: hostile }], attack: [{ id: "T1190", name: hostile }] }] },
+    { event: "target_change", at, id: "c", kind: "declared", host: "shop.example.test", route: "/orders", text: `Made ${hostile}`, cleanup: "pending" },
+  ] as never, report: { findings: [{ id: "F001", title: `Orders of customers ${hostile}`, severity: "high", validation: "validated", cwe: "CWE-639", cvss4: { score: 8.2 }, endpoint: "GET https://shop.example.test/orders/7", remediation: "Check the owner" }], unproven: [], rejected: [], retests: [{ issue_id: `old ${hostile}`, result: "inconclusive", reason: `502 ${hostile}` }] } });
+  const file = (hostile: string, notes = true) => planMarkdown(buildRunPlan(sources("text", more(hostile))), { notes });
+  const chosen = file("text"), without = file("text", false);
+  expect([...chosen.matchAll(/^# PASTA (\d) of 7: (.+)$/gm)].map((match) => `${match[1]} ${match[2]}`)).toEqual(["1 Objectives", "2 Technical scope", "3 Application decomposition", "4 Threat analysis", "5 Vulnerabilities and weaknesses", "6 Attack modeling", "7 Risk and impact"]);
+  expect([...chosen.matchAll(/^## (\d+)\./gm)].map((match) => Number(match[1]))).toEqual(Array.from({ length: 17 }, (_, index) => index + 1));
+  for (const text of ["- Any of these: Root text. **Being tested** (Observed)\n  - Step: Step text. **Not tested** (Observed)", "CAPEC: CAPEC-1 text", "1 of 3 recorded trees shown.", "**Business consequence:** An account reads another account's object (Inferred). Threat T1", "See T1 in section 11",
+    "**Position 1:** Open. Confirmed by the validator. CVSS 4.0 8.2, rated high.", "**Cleanup pending** (Inferred). Stated by the tester: Made text (Inferred)", "### Risk not ruled out", "Retest inconclusive, so the risk stays open: 502 text (Observed)", "**Frameworks that the notes name:** LGPD text (Declared)"]) expect(chosen).toContain(text);
+  expect(chosen).toContain("GOALCANARY");
+  expect(without).not.toContain("GOALCANARY");
+  expect(without).toContain("1 matched by wording, not in this file.");
+  expect(chosen).not.toMatch(/\b(?:secure|safe|100%|passed|covered|verified|zero risk)\b/i);
+  const shape = (hostile: string) => [...render(file(hostile)).matchAll(/<(\/?(?!code|strong)\w+)/g)].map((match) => match[1]).join(" ");
+  for (const hostile of HOSTILE) expect([hostile, shape(hostile) === shape("text")]).toEqual([hostile, true]);
+  const empty = planMarkdown(buildRunPlan(sources("text", { events: undefined, report: undefined })));
+  for (const text of ["## 11. Attack trees\n\nNot recorded.", "## 16. Residual risk", "The two groups below still apply.", "The run ended without a report"]) expect(empty).toContain(text);
+});
