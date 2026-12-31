@@ -1,6 +1,26 @@
 # Read-only run audit
 
-Open **Pentests → run → Audit**. For a run with cognition enabled, the header and the graph's **Second planner** panel also link to the audit. The page has no run controls. The local API serves the same view at `GET /api/pentests/:id/runs/:runId/orient`.
+Open **Pentests → run → Audit**. For a run with cognition enabled, the header and the graph's **Second planner** panel also link to the audit. The page has no run controls. The local API serves the planning view at `GET /api/pentests/:id/runs/:runId/orient`.
+
+## Post-run review in Audit → Auditoria MAST
+
+Open a completed, failed or cancelled run with a recorded finish time. Queued, running, paused and still-finalizing runs have only the planning view. The dashboard prepares a report in memory after finalization and reads archived runs on demand through `GET /api/pentests/:id/runs/:runId/mast`. It checks eligibility on both sides of the read. No run records are written. The last eight projections may be reused while their source files remain unchanged. If a file changes during analysis, retry the read.
+
+The 14 modes follow [Cemri et al., Why Do Multi-Agent LLM Systems Fail?, Appendix A](https://proceedings.neurips.cc/paper_files/paper/2025/file/b1041e52d3be19f0a9bc491657488e4a-Paper-Datasets_and_Benchmarks_Track.pdf#page=24). The rules below are local triage heuristics. They have no measured precision or recall. Study prevalence does not predict the distribution in a run.
+
+Choose a classification and mode. **Indício** flags a mismatch to investigate. **Contexto** identifies potentially useful records. **Sem indício** applies only to an explicit, comparable check that agreed. **Dados insuficientes** describes missing evidence. Counts are modes per filter. A mode with different episodes can appear in multiple filters. Select an episode to see its provenance, an alternative explanation, the next question and a regression test.
+
+| Group | What the reader checks | Limits |
+| --- | --- | --- |
+| FC1 · System design | 1.1 task closures, 1.2 role changes, 1.3 reopening after completion, 1.4 context pressure, 1.5 segment endings and explicit stop conditions | Reassignment, retries, context pressure and interruption need independent review. |
+| FC2 · Coordination | 2.1 continuity after cancellation, 2.2 clarification requests, 2.3 stage changes, 2.4 cited information, 2.5 contributions with matching sources, 2.6 linked decisions and assignments | The archive provides examples for inspection. An ID match alone cannot establish that a message was understood, ignored or acted upon. |
+| FC3 · Verification | 3.1 early stops and unmet mandatory criteria, 3.2 incomplete or partial verification, 3.3 verdicts against an independent reference | Compare subject, version and conditions. Partial verification may be explained by a cancellation. |
+
+For 1.3, require an intent previously recorded as complete and reopened under the same ID. An exception needs a new relevant source before reopening. A unique cited source first recorded between closure and reopening changes the alert to context, pending manual review of relevance. Missing or ambiguous citations remain visible. Matching inputs and outputs across attempts can coincide during recovery. The reader checks equality locally and discards the comparison keys. Only an unambiguous matching task and closure link attempts across journals.
+
+Line numbers count physical lines including unreadable lines. Relative clocks may reset across segments. Some modes summarize multiple observations with representative references. Each mode displays up to 50 episodes, prioritizing alerts. The source summary distinguishes absent files, unreadable files and invalid JSON. The reader accepts at most 64 MiB each for events and the report, 256 MiB each for the transcript and planner journal. Optional structured `termination` and `verification.comparisons` fields can support direct checks if supplied. Older archives may lack these fields entirely.
+
+**Parecer humano** records an independent verdict and required explanation for a run, mode, episode and source revision. Each save appends to this browser profile's local storage on this origin. The revision identifies the input bytes and reader version. It does not authenticate the author or prove integrity. Other browsers or ports do not share this history. Clearing site data removes it. Export the run's reviews as JSON before clearing storage. Avoid entering secrets and review free text before sharing. No verdict or note is sent back to the agents.
 
 ## Live and Trace Inspector
 
@@ -44,7 +64,7 @@ The final ARTEX team report checks fast-prune credit against the recorded turn c
 
 ## Data and limits
 
-The engine writes a cycle journal, revisioned ORIENT files, worker annotations on the transcript, compact events and an aggregate in the final report. The Audit tab requires a valid cycle journal. Live also works with the available transcript and graph events when a cycle journal is missing. It never reconstructs historical model output. Partial records are flagged. The Audit tab refreshes every five seconds during a run.
+The engine writes a cycle journal, revisioned ORIENT files, worker annotations on the transcript, compact events and an aggregate in the final report. The planning view in Audit requires a valid cycle journal. Post-run MAST review can use the other files independently. Live also works with the available transcript and graph events when a cycle journal is missing. It never reconstructs historical model output. Partial records are flagged. The planning view refreshes every five seconds during a run.
 
 Provider summaries are optional. The inspector only shows summaries explicitly returned by a provider, plus visible assistant replies and preambles. It does not request private thinking. The inspector adds no text length limit to available sanitized messages, summaries or structured results. List titles are previews. Existing source cuts, missing logs and provider limits cannot be reversed. The run reader retains its 256 MiB limit per transcript or planner journal and 64 MiB for stored events. Secret-like fields, credential registration arguments and opaque command bodies are withheld. Planner tool results show receipt or refusal and the amount returned. The audit view omits shell and credential tool output. Text from files is displayed as inert text.
 
