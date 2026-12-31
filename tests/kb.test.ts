@@ -705,7 +705,9 @@ test("every seeded CWE -> WSTG edge names a bundled test, agrees with the threat
   for (const { src_id, dst_id } of edges) bridge.set(src_id.slice(4), [...(bridge.get(src_id.slice(4)) ?? []), dst_id.slice(5)]);
   const sorted = (table: Iterable<[string, string[]]>) => Object.fromEntries([...table].map(([cwe, ids]) => [cwe, [...ids].sort()]));
   expect(sorted(bridge)).toEqual(sorted(Object.entries(cweWstg)));
-  expect(threatCatalogue.rules.filter(rule => bridge.has(rule.cwe) && !rule.wstg.every(id => bridge.get(rule.cwe)!.includes(id)))).toEqual([]);
+  // `session-integrity` also covers reused sessions: its logout test does not check a signature, which is all CWE-347 is.
+  const missing = threatCatalogue.rules.filter(rule => bridge.has(rule.cwe)).map(rule => [rule.id, rule.wstg.filter(id => !bridge.get(rule.cwe)!.includes(id))]);
+  expect(missing.filter(([, ids]) => ids!.length)).toEqual([["session-integrity", ["WSTG-SESS-06"]]]);
   expect(bridge.get("CWE-89")).toEqual(["WSTG-INJT-04"]);
   expect(bridge.get("CWE-918")).toEqual(["WSTG-INJT-18"]);
   expect(bridge.get("CWE-287")).not.toContain("WSTG-ATHN-04");
