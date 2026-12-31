@@ -437,21 +437,21 @@ interface CliTurnAudit { summary: string; preamble: string }
 
 /** Read only labelled summaries and visible prose from a successfully validated turn. */
 function cliTurnAudit(provider: "codex" | "claude", events: JsonRecord[], hasTools: boolean): CliTurnAudit {
-  let summary = "", preamble = "";
-  const append = (prior: string, part: unknown, limit: number) =>
-    prior.length < limit && typeof part === "string" && part.trim()
-      ? (prior ? prior + "\n" + part : part).slice(0, limit) : prior;
+  const summary: string[] = [], preamble: string[] = [];
+  const append = (parts: string[], part: unknown) => {
+    if (typeof part === "string" && part.trim()) parts.push(part);
+  };
   const addSummary = (value: unknown) => {
-    if (!Array.isArray(value)) summary = append(summary, value, 8000);
+    if (!Array.isArray(value)) append(summary, value);
     else for (const part of value) {
       const block = record(part);
-      if (block?.type === "summary_text") summary = append(summary, block.text, 8000);
+      if (block?.type === "summary_text") append(summary, block.text);
     }
   };
   const addPreamble = (text: unknown) => {
     // Do not duplicate a structured output envelope or its arguments as prose.
     if (hasTools && typeof text === "string" && !/^\s*(?:\{|\[|```)/.test(text)) {
-      preamble = append(preamble, text, 16384);
+      append(preamble, text);
     }
   };
   let previousMessage: unknown;
@@ -474,7 +474,7 @@ function cliTurnAudit(provider: "codex" | "claude", events: JsonRecord[], hasToo
       }
     }
   }
-  return { summary, preamble };
+  return { summary: summary.join("\n"), preamble: preamble.join("\n") };
 }
 
 export interface CliAnswer<T> { envelope: Envelope<T>; input: number; output: number; cached: number; sessionId?: string; audit?: CliTurnAudit }

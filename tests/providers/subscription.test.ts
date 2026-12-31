@@ -34,16 +34,17 @@ function runner(outputs: string[], provider: "codex" | "claude", requests: CliRe
 
 describe("subscription CLI adapter", () => {
   test("Codex and Claude emit labelled summaries and prose only after a validated tool response", async () => {
+    const summary = "Checked metadata. ".repeat(600), preamble = "Reading the index. ".repeat(1000);
     const envelope = sourceEnvelope([{ name: "read_file", args: { path: "index.ts", start: 1 } }]);
     const codex = codexOutput(envelope).split("\n");
     codex.splice(1, 0,
       JSON.stringify({ type: "item.completed", item: { type: "reasoning", text: "private", encrypted_content: "cipher",
-        summary: [{ type: "summary_text", text: "Checked metadata." }, { type: "other", text: "excluded" }] } }),
-      JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "Reading the index." } }));
+        summary: [{ type: "summary_text", text: summary }, { type: "other", text: "excluded" }] } }),
+      JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: preamble } }));
     const claude = claudeOutput(envelope).split("\n");
     claude.splice(1, 0, JSON.stringify({ type: "assistant", message: { content: [
-      { type: "thinking", thinking: "private", signature: "signature", summary: "Checked metadata." },
-      { type: "redacted_thinking", data: "cipher" }, { type: "text", text: "Reading the index." },
+      { type: "thinking", thinking: "private", signature: "signature", summary },
+      { type: "redacted_thinking", data: "cipher" }, { type: "text", text: preamble },
     ] } }));
     for (const client of [
       new CodexClient("test", undefined, {runner: runner([codex.join("\n")], "codex")}),
@@ -51,8 +52,8 @@ describe("subscription CLI adapter", () => {
     ]) {
       const summaries: string[] = [], preambles: string[] = [];
       await client.run(options({ handOffTools() {}, onReasoning: text => summaries.push(text), onAssistantPreamble: text => preambles.push(text) }));
-      expect(summaries).toEqual(["Checked metadata."]);
-      expect(preambles).toEqual(["Reading the index."]);
+      expect(summaries).toEqual([summary]);
+      expect(preambles).toEqual([preamble]);
     }
   });
   test("failed CLI responses never publish partial observations", async () => {

@@ -185,7 +185,7 @@ Switching the saved provider chooses its default model. A model supplied for an 
 - **Dashboard:** project overview, open findings, severity counts, and recent scans.
 - **Scans:** all projects, live activity, agent tasks, coverage, findings, estimated cost, and controls to stop or resume scans.
 - **Findings:** code and pentest findings in one inbox: source or request/response evidence, validation, proof of concept, remediation guidance, notes, and manual open/resolved/dismissed status. A **Validated** filter hides everything that was not confirmed, and **Copy for agent** hands a finding to a coding agent.
-- **Pentests:** engagements against running web apps, their runs with live progress, a graph of the routes found and how findings connect, and what each run found. See [Pentests](#pentests).
+- **Pentests:** engagements against running web apps, their runs with live progress, a graph of the routes found and how findings connect, and what each run found. See [Pentests](#pentests) and [Live, Trace Inspector and Audit](docs/run-audit.md).
 - **Projects:** every folder you have scanned, with its scans and open findings.
 - **Settings:** provider credentials, model, reasoning effort, worker count, the most a scan may spend, tool rounds, system instructions, pentest defaults, updates, and local configuration.
 

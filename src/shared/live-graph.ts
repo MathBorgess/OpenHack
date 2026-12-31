@@ -1,0 +1,20 @@
+/** The API and the graph use the same public vocabulary. A rejected label
+ * falls back to its kind and ordinal in the client. */
+export const liveKinds = new Map(Object.entries({
+  goal: "Goal", intent: "Intent", reason: "Decision", asset: "Asset", finding: "Finding", fact: "Fact",
+  hypothesis: "Hypothesis", signal: "Signal", debrief: "Debrief", digest: "Digest", chain: "Chain",
+  suspect: "Candidate", capability: "Request", credential: "Credential", rate_policy: "Policy",
+}));
+export const liveRelations = new Map(Object.entries({
+  derived_from: "derived from", supports: "supports", has: "has", targets: "targets", on: "on",
+  unlocks: "unlocks", leaked_by: "linked to", supersedes: "supersedes", preserves: "preserves", falsifies: "falsifies",
+}));
+export const liveStatuses = new Set(["pending", "claimed", "blocked", "closed", "open", "falsified", "confirmed", "approved",
+  "rejected", "candidate", "validated", "clean", "found", "expired", "unverified", "complete", "waiting"]);
+
+export function safeLiveLabel(kind: string, clean: string): boolean {
+  return liveKinds.has(kind) && !["credential", "capability", "rate_policy"].includes(kind)
+    && /^[\p{L}\p{N}][\p{L}\p{N} _-]{1,47}$/u.test(clean)
+    && !/(?:secret|password|session|cookie|credential|bearer|otp|token|api[_ -]?key)|[\w-]{22}|\d{7}/i.test(clean)
+    && !/^(?:curl|wget|bash|python|powershell|sh|node|sudo|rm|DELETE|GET|POST|PATCH|PUT) /i.test(clean);
+}

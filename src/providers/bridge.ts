@@ -579,8 +579,8 @@ export class Bridge {
           handOffTools: handed => { calls = handed; },
           onUsage: (input, output, cached = 0) => { usage = { input, output, cached }; },
           ...(audit ? {
-            onReasoning: (text: string) => { summary = scrubAuditText(text).slice(0, 8000); },
-            onAssistantPreamble: (text: string) => { preamble = scrubAuditText(text).slice(0, 16384); },
+            onReasoning: (text: string) => { summary = scrubAuditText(text); },
+            onAssistantPreamble: (text: string) => { preamble = scrubAuditText(text); },
           } : {}),
           onEvent: () => {},
         });

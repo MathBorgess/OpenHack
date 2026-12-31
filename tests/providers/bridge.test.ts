@@ -51,11 +51,12 @@ test("a text answer comes back as the assistant's message", async () => {
   session.close();
 });
 
-test("only audited sessions expose bounded, redacted summaries and separate tool preambles", async () => {
+test("only audited sessions expose full redacted summaries and separate tool preambles", async () => {
+  const preamble = "Reading the index. ".repeat(1000);
   const { bridge, seen } = fake(options => {
     options.onEvent("internal CLI diagnostics");
     options.onReasoning?.("Checked metadata. Authorization: Bearer private-test-token\n" + "a".repeat(9000));
-    options.onAssistantPreamble?.("Reading the index.");
+    options.onAssistantPreamble?.(preamble);
     if (options.allowTools) options.handOffTools?.([{ name: "index", args: {} }]);
     else return { text: "Done." };
   });
@@ -75,9 +76,9 @@ test("only audited sessions expose bounded, redacted summaries and separate tool
   expect(seen[0]!.onAssistantPreamble).toBeUndefined();
   const observed = await read(audit, request);
   expect(seen[1]!.prompt).toBe(seen[0]!.prompt);
-  expect(observed).toMatchObject({ content: null, openhack_preamble: "Reading the index.", reasoning_content_type: "summary_text" });
+  expect(observed).toMatchObject({ content: null, openhack_preamble: preamble, reasoning_content_type: "summary_text" });
   expect(observed.reasoning_content).toContain("Checked metadata.");
-  expect(String(observed.reasoning_content).length).toBeLessThanOrEqual(8000);
+  expect(String(observed.reasoning_content).endsWith("a".repeat(9000))).toBe(true);
   expect(JSON.stringify(observed)).not.toContain("private-test-token");
   expect(JSON.stringify(observed)).not.toContain("CLI diagnostics");
   audit.updateTarget?.({ ...target, model: "other" });
