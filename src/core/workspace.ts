@@ -16,6 +16,7 @@ import { AUTO_RESUME_LIMIT, shouldAutoResume } from "../harnesses/code-scanning/
 import { coverageSummary } from "../harnesses/code-scanning/coverage";
 import { settingsSchema, settingsPatchSchema, startScanSchema, triagePatchSchema, type FindingRecord, type ProjectSettings, type RepositoryHost, type Settings, type SettingsView, type StartScanInput, type TriagePatch } from "../shared/contracts";
 import { readCredentials, effectiveCredentials, saveCredential, removeCredential as deleteSavedCredential, type ApiCredentials, type CredentialProvider } from "./credentials";
+import { MastDiagnoses } from "./mast-diagnosis";
 import { LocalChats } from "./chats";
 import { repositoryHost } from "./repository-host";
 import { LocalPentests, type PentestModel, type PentestsOptions } from "../harnesses/pentest/pentests";
@@ -67,6 +68,7 @@ export class LocalWorkspace {
   private readonly chats: LocalChats;
   /** Pentests run the Python pentest harness; they use the OpenAI API key and OpenAI model from settings. */
   readonly pentests: LocalPentests;
+  readonly mastDiagnoses: MastDiagnoses;
   /** Answers a pentest's model requests with a Codex or Claude Code subscription; open only while such a run goes. */
   private readonly bridge: Bridge;
   /** The optional OpenHack account: off unless OPENHACK_ACCOUNT=1. Pentest mail uses the local collector. */
@@ -89,6 +91,17 @@ export class LocalWorkspace {
       bridge: this.bridge,
       defaults: async () => (await this.getConfiguration()).pentestDefaults,
       ...options.pentests,
+    });
+    this.mastDiagnoses = new MastDiagnoses({
+      home: this.home,
+      read: (id, runId) => this.pentests.runMastAudit(id, runId),
+      settings: () => this.getConfiguration(),
+      client: async settings => {
+        if (this.closing) throw new Error("OpenHack is shutting down.");
+        const credentials = await readCredentials(this.home);
+        if (this.checkProvider) await requireProvider(settings.provider, credentials, settings.customEndpoints ?? []);
+        return this.clientFactory({ ...settings, context: "" }, effectiveCredentials(credentials));
+      },
     });
     this.chats = new LocalChats({
       home: this.home,
@@ -630,7 +643,7 @@ export class LocalWorkspace {
     await this.operations;
     const entries = [...this.active.values()];
     for (const entry of entries) entry.abort.abort(new Error("Scanner shutting down."));
-    await Promise.allSettled([...entries.map(entry => entry.done), this.chats.shutdown(), this.pentests.shutdown()]);
+    await Promise.allSettled([...entries.map(entry => entry.done), this.chats.shutdown(), this.mastDiagnoses.shutdown(), this.pentests.shutdown()]);
     await this.bridge.stop();
     this.account?.shutdown();
   }

@@ -433,8 +433,52 @@ export function createClaudeProtocolMonitor(toolSet: ToolSet = scanToolSet): (li
   };
 }
 
-export interface CliAnswer<T> { envelope: Envelope<T>; input: number; output: number; cached: number; sessionId?: string }
-export function parseAnswer<T>(provider: "codex" | "claude", output: string, taskSchema: z.ZodType<T>, onUsage?: (input: number, output: number, cached: number) => void, toolSet: ToolSet = scanToolSet): CliAnswer<T> {
+interface CliTurnAudit { summary: string; preamble: string }
+
+/** Read only labelled summaries and visible prose from a successfully validated turn. */
+function cliTurnAudit(provider: "codex" | "claude", events: JsonRecord[], hasTools: boolean): CliTurnAudit {
+  const summary: string[] = [], preamble: string[] = [];
+  const append = (parts: string[], part: unknown) => {
+    if (typeof part === "string" && part.trim()) parts.push(part);
+  };
+  const addSummary = (value: unknown) => {
+    if (!Array.isArray(value)) append(summary, value);
+    else for (const part of value) {
+      const block = record(part);
+      if (block?.type === "summary_text") append(summary, block.text);
+    }
+  };
+  const addPreamble = (text: unknown) => {
+    // Do not duplicate a structured output envelope or its arguments as prose.
+    if (hasTools && typeof text === "string" && !/^\s*(?:\{|\[|```)/.test(text)) {
+      append(preamble, text);
+    }
+  };
+  let previousMessage: unknown;
+  for (const event of events) {
+    if (provider === "codex" && event.type === "item.completed") {
+      const item = record(event.item);
+      if (item?.type === "reasoning") addSummary(item.summary);
+      if (item?.type === "agent_message" && typeof item.text === "string") {
+        // The final agent_message contains the result envelope.
+        addPreamble(previousMessage);
+        previousMessage = item.text;
+      }
+    } else if (provider === "claude" && event.type === "assistant") {
+      const content = record(event.message)?.content;
+      if (Array.isArray(content)) for (const value of content) {
+        const block = record(value);
+        if (block?.type === "text") addPreamble(block.text);
+        if (block?.type === "summary_text") addSummary(block.text);
+        if (block?.type === "thinking" || block?.type === "reasoning") addSummary(block.summary);
+      }
+    }
+  }
+  return { summary: summary.join("\n"), preamble: preamble.join("\n") };
+}
+
+export interface CliAnswer<T> { envelope: Envelope<T>; input: number; output: number; cached: number; sessionId?: string; audit?: CliTurnAudit }
+export function parseAnswer<T>(provider: "codex" | "claude", output: string, taskSchema: z.ZodType<T>, onUsage?: (input: number, output: number, cached: number) => void, toolSet: ToolSet = scanToolSet, audit = false): CliAnswer<T> {
   const events = output.split(/\r?\n/).filter(line => line.trim()).map(line => { inspectEvent(provider, line); return parsed(line)!; });
   let text: string | undefined, structured: unknown, sessionId: string | undefined, input = 0, tokens = 0, cached = 0, completed = false;
   for (const event of events) {
@@ -470,7 +514,8 @@ export function parseAnswer<T>(provider: "codex" | "claude", output: string, tas
   const envelope: Envelope<T> = response.kind === "tools"
     ? {toolCalls: response.toolCalls, result: null}
     : {toolCalls: [], result: response.result};
-  return {envelope, input, output: tokens, cached, ...(sessionId ? {sessionId} : {})};
+  return {envelope, input, output: tokens, cached, ...(sessionId ? {sessionId} : {}),
+    ...(audit ? {audit: cliTurnAudit(provider, events, response.kind === "tools")} : {})};
 }
 
 /** Only schema-owned field names, indices, and Zod codes; never expected/received values or messages. */

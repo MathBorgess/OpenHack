@@ -6,6 +6,8 @@ import type { LocalPentests } from "../harnesses/pentest/pentests";
 import { readCredentials, type CredentialProvider } from "../core/credentials";
 import { defaultKbPath, kbStats, searchKb, syncKb } from "../core/kb";
 import { engineRoot as findEngineRoot } from "../harnesses/pentest/engine";
+import { DiagnosisChanged } from "../core/mast-diagnosis";
+import { diagnosisConsent, diagnosisSelection } from "../shared/mast-diagnosis";
 import { AccountError, type OpenHackAccount } from "../core/account";
 import { KeyRejectedError } from "../providers/models";
 import type { ProviderId, ProviderRef } from "../shared/providers";
@@ -27,13 +29,13 @@ export type DashboardWorkspace = Pick<LocalWorkspace,
   "getFinding" | "updateFinding" | "startScan" | "resumeScan" | "cancelScan" | "recheckScan" |
   "configureCredential" | "removeCredential" | "refreshProviders" | "listModels" | "renewClaudeCodeModels" |
   "listChats" | "getChat" | "createChat" | "sendChatMessage" | "decideChatAction" | "stopChat" | "deleteChat"
-> & Partial<Pick<LocalWorkspace, "getProjectSettings" | "updateProjectSettings" | "repositoryHosts">> & { pentests?: DashboardPentests; verifyCredential?: LocalWorkspace["verifyCredential"]; account?: DashboardAccount };
+> & Partial<Pick<LocalWorkspace, "mastDiagnoses" | "getProjectSettings" | "updateProjectSettings" | "repositoryHosts">> & { pentests?: DashboardPentests; verifyCredential?: LocalWorkspace["verifyCredential"]; account?: DashboardAccount };
 
 export type DashboardAccount = Pick<OpenHackAccount, "view" | "startSignIn" | "signOut">;
 
 export type DashboardPentests = Pick<LocalPentests,
   "list" | "get" | "create" | "update" | "remove" | "runs" | "getRun" | "startRun" | "cancelRun" |
-  "findings" | "updateFinding" | "setup" | "startDocker" | "prepare" | "runActivity" | "reportMarkdown" | "runFindings" | "resumeRun" | "switchRunModel" |
+  "findings" | "updateFinding" | "setup" | "startDocker" | "prepare" | "runOrientAudit" | "runMastAudit" | "runLive" | "runPlan" | "runActivity" | "reportMarkdown" | "runFindings" | "resumeRun" | "switchRunModel" |
   "answerSoundwave" | "hitlCommand" | "revertModelFallback" | "reachable"
 >;
 
@@ -86,6 +88,11 @@ const resumeRunSchema = z.object({
   resumeRecon: z.array(z.enum(["all", "katana", "nuclei", "scopesentry"])).max(4).optional(),
   /** Optional CTF mode toggle + flag prefix override applied inside PentestConsentDialog on Resume. */
   ctf: ctfConfigSchema.optional(),
+  /** A new task from one that ended, confirmed in the same PentestConsentDialog as this Resume. */
+  branch: z.object({
+    taskKey: z.string().regex(/^task-[a-f\d]{64}$/), text: z.string().trim().max(2000).optional(),
+    priority: z.number().int().min(1).max(10).optional(), confirmed: z.literal(true),
+  }).strict().optional(),
 }).strict();
 /** Switching provider/model during a live run (requires confirmed consent). */
 const switchModelSchema = z.object({
@@ -107,7 +114,7 @@ const hitlCommandSchema = z.object({
     "steer", "kill", "resume", "message", "approve_allowlist", "reject_allowlist",
     "gate_explore", "gate_deny", "gate_chaining", "gate_suggest", "gate_proceed", "gate_rerun_recon",
     "provide_otp", "request_login", "provide_session", "extend_time", "answer_operator_check", "update_invariant",
-    "batch_approve", "batch_finish",
+    "batch_approve", "batch_finish", "review", "branch_from_node",
   ]),
   intent: z.string().trim().min(1).max(200).optional(),
   focus: z.string().trim().max(500).optional(),
@@ -148,6 +155,11 @@ const hitlCommandSchema = z.object({
   // batch_approve / batch_finish: human-gated exploration batch controls.
   batchId: z.string().trim().min(1).max(100).optional(),
   selectedIds: z.array(z.string().trim().min(1).max(200)).max(20).optional(),
+  // review and branch_from_node: from the Tasks page to the running agents. taskKey is the run-scoped public key of the task.
+  taskKey: z.string().regex(/^task-[a-f\d]{64}$/).optional(),
+  reviewIntent: z.enum(["hint", "correction", "requirement", "priority"]).optional(),
+  reviewScope: z.enum(["task", "agent", "run"]).optional(),
+  worker: z.string().regex(/^w\d{1,4}$/).optional(),
   confirmed: z.boolean(),
 }).strict().superRefine((data, ctx) => {
   if (!HITL_CONSENT_EXEMPT.has(data.action) && data.confirmed !== true) {
@@ -210,6 +222,7 @@ function routeId(value: string): string {
 
 function errorStatus(error: Error): number {
   if (error instanceof HttpError) return error.status;
+  if (error instanceof DiagnosisChanged) return 409;
   if (error instanceof DirectoryListingError) return error.status;
   if (error instanceof FolderPickerError) return error.status;
   if (error instanceof AccountError) return error.status;
@@ -433,10 +446,33 @@ export function startDashboard(options: DashboardOptions): Bun.Server<void> {
             if (method !== "PATCH") throw new HttpError(405, "Method not allowed.");
             return json({ finding: await pentests.updateFinding(key, pentestInput(pentestTriagePatchSchema, await body(request))) });
           }
-          const runFileMatch = path.match(/^\/api\/pentests\/([a-f0-9-]{36})\/runs\/([a-f0-9-]{36})\/(activity|report|findings)$/);
+          const diagnosisMatch = path.match(/^\/api\/pentests\/([a-f0-9-]{36})\/runs\/([a-f0-9-]{36})\/mast\/diagnosis$/);
+          if (diagnosisMatch) {
+            const service = workspace.mastDiagnoses;
+            if (!service) throw new HttpError(404, "Diagnosis unavailable in this install.");
+            const [, id = "", runId = ""] = diagnosisMatch;
+            if (method === "GET") {
+              if (!url.search) return json(await service.view(id, runId));
+              const query = Object.fromEntries(url.searchParams);
+              const choice = diagnosisSelection.safeParse(query);
+              if (!choice.success || url.searchParams.size !== 2) throw new HttpError(400, "Invalid diagnosis model.");
+              return json(await service.view(id, runId, choice.data));
+            }
+            if (url.search) throw new HttpError(400, "Use the request body for diagnosis consent.");
+            if (method !== "POST") throw new HttpError(405, "Method not allowed.");
+            const consent = diagnosisConsent.safeParse(await body(request));
+            if (!consent.success) throw new HttpError(400, "Invalid diagnosis request.");
+            server.timeout(request, 0);
+            return json(await service.generate(id, runId, consent.data));
+          }
+          const runFileMatch = path.match(/^\/api\/pentests\/([a-f0-9-]{36})\/runs\/([a-f0-9-]{36})\/(activity|orient|mast|live|plan|report|findings)$/);
           if (runFileMatch) {
             const [, id = "", runId = "", what] = runFileMatch;
             if (method !== "GET") throw new HttpError(405, "Method not allowed.");
+            if (what === "live") return json(await pentests.runLive(id, runId));
+            if (what === "plan") return json({ plan: await pentests.runPlan(id, runId) });
+            if (what === "mast") return json(await pentests.runMastAudit(id, runId));
+            if (what === "orient") return json(await pentests.runOrientAudit(id, runId));
             if (what === "activity") return json({ activity: await pentests.runActivity(id, runId) });
             if (what === "findings") return json({ findings: await pentests.runFindings(id, runId) });
             return new Response(await pentests.reportMarkdown(id, runId), {
@@ -480,7 +516,7 @@ export function startDashboard(options: DashboardOptions): Bun.Server<void> {
             if (runId && !action && method === "GET") return json({ run: await pentests.getRun(id, runId) });
             if (runId && action === "resume" && method === "POST") {
               const resumed = resumeRunSchema.safeParse(await body(request));
-              if (!resumed.success) throw new HttpError(400, "Resuming a pentest expects an empty JSON object, a model choice, or a maxTurns override.");
+              if (!resumed.success) throw new HttpError(400, "Resuming a pentest expects an empty JSON object, a model choice, a maxTurns override, or a confirmed branch.");
               return json({ run: await pentests.resumeRun(id, runId, resumed.data) }, 202);
             }
             if (runId && action === "switch-model" && method === "POST") {

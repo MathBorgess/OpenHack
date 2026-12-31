@@ -133,13 +133,27 @@ export class ChatCompletionsClient implements AgentClient {
 
   async run<T>(options: AgentOptions<T>): Promise<T> {
     const session = this.openCodeGo ? `ses_${crypto.randomUUID()}` : undefined;
+    const allowTools = options.allowTools !== false;
+    const send = async (body: Record<string, unknown>) => {
+      const response = await this.post(body, options.signal, options.beforeRequest, options.onEvent, session);
+      options.onUsage(response.usage?.prompt_tokens ?? 0, response.usage?.completion_tokens ?? 0, response.usage?.prompt_tokens_details?.cached_tokens ?? 0);
+      options.signal.throwIfAborted();
+      if (!allowTools && response.choices.some(({ message, finish_reason }) =>
+        message.tool_calls?.length || message.function_call || finish_reason === "tool_calls" || finish_reason === "function_call")) {
+        throw new Error(`${this.label} returned an unavailable tool call; this pass is incomplete.`);
+      }
+      return response;
+    };
     const schema = z.toJSONSchema(options.schema);
     const toolSet = options.tools ?? scanToolSet;
     const definitions = options.tools ? options.tools.definitions.map(tool => ({ type: "function", function: { name: tool.name, description: tool.description, parameters: tool.parameters, strict: true } })) : tools;
-    const custom = options.system ? agentFraming(options.steps, true, !!options.textResult) : undefined;
+    const custom = options.system ? agentFraming(options.steps, allowTools, !!options.textResult) : undefined;
+    const guidance = !allowTools
+      ? options.textResult ? "Write your answer using only the supplied evidence." : "Return the requested JSON using only the supplied evidence."
+      : custom?.intro ?? `Coordinator budget: at most ${options.steps} tool rounds. Focus on your assigned role and source objectives. Return the requested JSON as soon as the review is finished; do not keep exploring unrelated code. If evidence is missing, explicitly mark it unreviewed or uncertain rather than claiming completion.`;
     const messages: Message[] = [
-      { role: "system", content: options.system ?? systemPrompt },
-      { role: "user", content: custom ? `${options.prompt}\n\n${custom.intro}` : `${options.prompt}\n\nCoordinator budget: at most ${options.steps} tool rounds. Focus on your assigned role and source objectives. Return the requested JSON as soon as the review is finished; do not keep exploring unrelated code. If evidence is missing, explicitly mark it unreviewed or uncertain rather than claiming completion.` },
+      { role: "system", content: options.system ?? (allowTools ? systemPrompt : "Review the supplied evidence. Clearly identify uncertainties.") },
+      { role: "user", content: `${options.prompt}\n\n${guidance}` },
     ];
     for (let step = 0; step <= options.steps; step++) {
       options.signal.throwIfAborted();
@@ -150,19 +164,16 @@ export class ChatCompletionsClient implements AgentClient {
       const finishing = step === options.steps;
       const body: Record<string, unknown> = {
         model: this.model, messages: this.schemaInPrompt && !options.textResult ? [...messages, { role: "user", content: schemaNote(schema) }] : messages,
-        tools: definitions, tool_choice: finishing ? "none" : "auto", parallel_tool_calls: false, max_tokens: 10000,
+        ...(allowTools ? { tools: definitions, tool_choice: finishing ? "none" : "auto", parallel_tool_calls: false } : {}),
+        max_tokens: 10000,
       };
       if (!this.schemaInPrompt && !options.textResult) body.response_format = { type: "json_schema", json_schema: { name: options.name.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64) || "Agent", strict: true, schema } };
-      let response = await this.post(body, options.signal, options.beforeRequest, options.onEvent, session);
-      options.onUsage(response.usage?.prompt_tokens ?? 0, response.usage?.completion_tokens ?? 0, response.usage?.prompt_tokens_details?.cached_tokens ?? 0);
-      options.signal.throwIfAborted();
+      let response = await send(body);
       // Reasoning models can spend the whole output allowance thinking. Ask once more with a larger
       // allowance before giving up on the pass.
       if (response.choices[0]?.finish_reason === "length") {
         options.onEvent(`${options.name} · answer was cut off; retrying with a larger output allowance`);
-        response = await this.post({ ...body, max_tokens: 32000 }, options.signal, options.beforeRequest, options.onEvent, session);
-        options.onUsage(response.usage?.prompt_tokens ?? 0, response.usage?.completion_tokens ?? 0, response.usage?.prompt_tokens_details?.cached_tokens ?? 0);
-        options.signal.throwIfAborted();
+        response = await send({ ...body, max_tokens: 32000 });
       }
       const choice = response.choices[0]!;
       if (choice.finish_reason === "length") throw new Error(`${this.label} stopped before completing this pass; scan results are incomplete.`);
@@ -202,12 +213,10 @@ export class ChatCompletionsClient implements AgentClient {
         // Some compatible endpoints accept response_format but still wrap or omit
         // required fields. Give the model one chance to correct its own answer.
         options.onEvent(`${options.name} · correcting structured answer`);
-        const corrected = await this.post({
-          ...body, tool_choice: "none",
+        const corrected = await send({
+          ...body, ...(allowTools ? { tool_choice: "none" } : {}),
           messages: [...messages, { role: "user", content: `Your previous answer did not match the required schema. Return only a JSON object matching this schema at the top level; do not wrap it in another property.\n${schemaNote(schema)}` }],
-        }, options.signal, options.beforeRequest, options.onEvent, session);
-        options.onUsage(corrected.usage?.prompt_tokens ?? 0, corrected.usage?.completion_tokens ?? 0, corrected.usage?.prompt_tokens_details?.cached_tokens ?? 0);
-        options.signal.throwIfAborted();
+        });
         if (corrected.choices[0]?.finish_reason !== "length" && !corrected.choices[0]?.message.tool_calls?.length && !corrected.choices[0]?.message.refusal) {
           let parsed: unknown;
           try { parsed = jsonFromText(corrected.choices[0]?.message.content ?? ""); } catch { /* invalid JSON */ }

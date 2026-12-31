@@ -172,8 +172,11 @@ abstract class SubscriptionClient implements AgentClient {
           if (result.exitCode !== 0) throw explain(new Error(`${this.provider === "codex" ? "Codex" : "Claude Code"} exited before completing the request. Check subscription access and model availability.`), result.stderr);
           options.signal.throwIfAborted();
           try {
-            const parsedAnswer = parseAnswer(this.provider, result.stdout, options.schema, options.onUsage, toolSet);
+            const parsedAnswer = parseAnswer(this.provider, result.stdout, options.schema, options.onUsage, toolSet,
+              !!(options.onReasoning || options.onAssistantPreamble));
             envelope = parsedAnswer.envelope;
+            if (parsedAnswer.audit?.summary) options.onReasoning?.(parsedAnswer.audit.summary);
+            if (parsedAnswer.audit?.preamble) options.onAssistantPreamble?.(parsedAnswer.audit.preamble);
             if (turnCliSession) {
               confirmedSessionId = parsedAnswer.sessionId || (turnCliSession.mode === "fork" ? undefined : turnCliSession.sessionId);
             }

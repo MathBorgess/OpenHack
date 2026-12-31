@@ -41,6 +41,10 @@ export interface AgentOptions<T> {
    * it: it is how the pentest bridge answers one chat turn at a time.
    */
   handOffTools?: (calls: { name: string; args: Record<string, unknown> }[]) => void;
+  /** Provider-labelled summary of a validated turn. Never private thinking, signatures or event logs. */
+  onReasoning?: (summary: string) => void;
+  /** Visible assistant prose before a tool handoff, kept out of the next prompt. */
+  onAssistantPreamble?: (text: string) => void;
   onUsage: (input: number, output: number, cached?: number) => void;
   onEvent: (message: string) => void;
   beforeRequest?: () => Promise<void>;

@@ -51,6 +51,45 @@ test("a text answer comes back as the assistant's message", async () => {
   session.close();
 });
 
+test("only audited sessions expose full redacted summaries and separate tool preambles", async () => {
+  const preamble = "Reading the index. ".repeat(1000);
+  const { bridge, seen } = fake(options => {
+    options.onEvent("internal CLI diagnostics");
+    options.onReasoning?.("Checked metadata. Authorization: Bearer private-test-token\n" + "a".repeat(9000));
+    options.onAssistantPreamble?.(preamble);
+    if (options.allowTools) options.handOffTools?.([{ name: "index", args: {} }]);
+    else return { text: "Done." };
+  });
+  opened.push(bridge);
+  const audit = bridge.open(target, true);
+  const baseline = bridge.open(target);
+  const request = { ...first, tools: [{ type: "function", function: { name: "index", parameters: { type: "object" } } }] };
+  const read = async (session: BridgeSession, body: unknown) => {
+    const response = await ask(session, body);
+    expect(response.status).toBe(200);
+    const reply = await response.json() as { choices: { message: Record<string, unknown> }[] };
+    return reply.choices[0]!.message;
+  };
+  const original = await read(baseline, { ...request, audit: true });
+  expect(Object.keys(original)).toEqual(["role", "content", "tool_calls"]);
+  expect(seen[0]!.onReasoning).toBeUndefined();
+  expect(seen[0]!.onAssistantPreamble).toBeUndefined();
+  const observed = await read(audit, request);
+  expect(seen[1]!.prompt).toBe(seen[0]!.prompt);
+  expect(observed).toMatchObject({ content: null, openhack_preamble: preamble, reasoning_content_type: "summary_text" });
+  expect(observed.reasoning_content).toContain("Checked metadata.");
+  expect(String(observed.reasoning_content).endsWith("a".repeat(9000))).toBe(true);
+  expect(JSON.stringify(observed)).not.toContain("private-test-token");
+  expect(JSON.stringify(observed)).not.toContain("CLI diagnostics");
+  audit.updateTarget?.({ ...target, model: "other" });
+  const answer = await read(audit, { ...request, tool_choice: "none" });
+  expect(answer.content).toBe("Done.");
+  expect(answer.reasoning_content).toBe(observed.reasoning_content);
+  expect(answer.openhack_preamble).toBeUndefined();
+  baseline.close();
+  audit.close();
+});
+
 test("tool_choice none leaves the CLI without tools", async () => {
   const { bridge, seen } = fake(() => ({ text: "{}" }));
   opened.push(bridge);

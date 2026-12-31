@@ -7,6 +7,7 @@ import { z } from "zod";
 import type { AgentClient, CliSessionControl, ReasoningEffort } from "../harnesses/code-scanning/openai";
 import { createToolSet, type ToolSet } from "../harnesses/code-scanning/tools";
 import { ClaudeCodeClient, CodexClient } from "./subscription";
+import { scrubAuditText } from "../shared/audit-redaction";
 
 /**
  * The bridge lets a pentest run on a Codex or Claude Code subscription.
@@ -289,7 +290,7 @@ const hash = (token: string) => createHash("sha256").update(token).digest("hex")
 
 export class Bridge {
   private server?: Bun.Server<void>;
-  private readonly sessions = new Map<string, BridgeTarget>();
+  private readonly sessions = new Map<string, { target: BridgeTarget; audit: boolean }>();
   private readonly sessionStops = new Map<string, AbortController>();
   private readonly claudePools = new Map<string, ClaudeSessionPool>();
   private claudeSessionsSupported = true;
@@ -454,11 +455,11 @@ export class Bridge {
   }
 
   /** Opens a session for one pentest run: its URL and key, valid until `close()`. */
-  open(target: BridgeTarget): BridgeSession {
+  open(target: BridgeTarget, audit = false): BridgeSession {
     const server = this.server ??= this.listen();
     const token = `ohb_${randomBytes(32).toString("base64url")}`;
     const key = hash(token);
-    this.sessions.set(key, target);
+    this.sessions.set(key, { target, audit });
     this.sessionStops.set(key, new AbortController());
     let closed = false;
     return {
@@ -466,8 +467,8 @@ export class Bridge {
       token,
       updateTarget: (next: BridgeTarget): boolean => {
         if (closed || !this.sessions.has(key)) return false;
-        const prev = this.sessions.get(key);
-        this.sessions.set(key, next);
+        const prev = this.sessions.get(key)?.target;
+        this.sessions.set(key, { target: next, audit });
         if (!prev || prev.provider !== next.provider || prev.model !== next.model) {
           this.destroyClaudePool(key);
         }
@@ -515,14 +516,14 @@ export class Bridge {
       if (request.headers.get("origin")) return this.fail(403, "Browsers are not allowed here.");
       const bearer = /^Bearer (\S+)$/.exec(request.headers.get("authorization") ?? "")?.[1];
       const key = bearer ? hash(bearer) : "";
-      const target = key ? this.sessions.get(key) : undefined;
-      if (!target) return this.fail(401, "Unknown or ended pentest key.");
+      const session = key ? this.sessions.get(key) : undefined;
+      if (!session) return this.fail(401, "Unknown or ended pentest key.");
       if (url.pathname !== "/v1/chat/completions" || request.method !== "POST") return this.fail(404, "Only POST /v1/chat/completions is served.");
       const parsed = requestSchema.safeParse(await request.json().catch(() => undefined));
       if (!parsed.success) return this.fail(400, "The request is not a Chat Completions request.");
       const sessionStop = this.sessionStops.get(key)?.signal;
       const signal = sessionStop ? AbortSignal.any([request.signal, sessionStop]) : request.signal;
-      return await this.complete(parsed.data, target, signal, key);
+      return await this.complete(parsed.data, session.target, signal, key, session.audit);
     } catch (error) {
       if (error instanceof BridgeError) return this.fail(error.status, error.message, error.code);
       // The reason the CLI gave, in a fixed vocabulary: the engine waits out a usage limit and stops on a signed-out login.
@@ -543,7 +544,7 @@ export class Bridge {
     finally { this.running--; this.waiting.shift()?.(); }
   }
 
-  private async complete(body: z.infer<typeof requestSchema>, target: BridgeTarget, signal: AbortSignal, sessionKey = ""): Promise<Response> {
+  private async complete(body: z.infer<typeof requestSchema>, target: BridgeTarget, signal: AbortSignal, sessionKey: string, audit: boolean): Promise<Response> {
     // The engine asks for structured output and, on a 400, sends the schema in the prompt instead.
     if (body.response_format) throw new BridgeError(400, "Structured output is not supported here; describe the JSON in the prompt.", "unsupported_response_format");
     if (body.stream) throw new BridgeError(400, "Streaming is not supported.", "unsupported_stream");
@@ -566,6 +567,8 @@ export class Bridge {
       const client = this.makeClient(effectiveTarget);
       let calls: { name: string; args: Record<string, unknown> }[] | undefined;
       let usage = { input: 0, output: 0, cached: 0 };
+      // Keep observations scoped to this attempt; discarded CLI attempts must leave no trace here.
+      let summary = "", preamble = "";
       const result = await this.slot(() => {
         if (sessionKey && !this.sessions.has(sessionKey)) throw new BridgeError(401, "Unknown or ended pentest key.");
         return client.run({
@@ -575,15 +578,24 @@ export class Bridge {
           onTool: () => { throw new Error("The bridge hands tool calls back; it never runs them."); },
           handOffTools: handed => { calls = handed; },
           onUsage: (input, output, cached = 0) => { usage = { input, output, cached }; },
+          ...(audit ? {
+            onReasoning: (text: string) => { summary = scrubAuditText(text); },
+            onAssistantPreamble: (text: string) => { preamble = scrubAuditText(text); },
+          } : {}),
           onEvent: () => {},
         });
       });
-      return { result, calls, usage };
+      // Separate metadata keeps the preamble out of the router's refusal check and subsequent prompts.
+      const observations = {
+        ...(summary ? { reasoning_content: summary, reasoning_content_type: "summary_text" } : {}),
+        ...(calls?.length && preamble ? { openhack_preamble: preamble } : {}),
+      };
+      return { result, calls, usage, observations };
     };
 
     let cacheMode: CacheMode = "single-shot";
     try {
-      let turnOut: { result: unknown; calls?: { name: string; args: Record<string, unknown> }[]; usage: { input: number; output: number; cached: number } } | undefined;
+      let turnOut: Awaited<ReturnType<typeof executeTurn>> | undefined;
       if (useClaudeSessions) {
         const pool = this.ensureClaudePool(sessionKey);
         const resumeMatch = this.findResumeMatch(pool, prefixHash, nonSystem, fingerprints);
@@ -673,7 +685,7 @@ export class Bridge {
         cacheMode = "single-shot";
         turnOut = await executeTurn(prompt);
       }
-      const { result, calls, usage } = turnOut;
+      const { result, calls, usage, observations } = turnOut;
       const created = Math.floor(Date.now() / 1000);
       const id = `chatcmpl-${randomBytes(8).toString("hex")}`;
       // Interrupted native-tool handoffs (ClaudeSourceRequest) terminate the CLI before its final
@@ -696,14 +708,14 @@ export class Bridge {
       };
       if (calls?.length) {
         const toolCalls = calls.map((call, index) => ({ id: `call_${randomBytes(6).toString("hex")}_${index}`, type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) } }));
-        return Response.json({ id, object: "chat.completion", created, model: target.model, choices: [{ index: 0, finish_reason: "tool_calls", message: { role: "assistant", content: null, tool_calls: toolCalls } }], usage: stats });
+        return Response.json({ id, object: "chat.completion", created, model: target.model, choices: [{ index: 0, finish_reason: "tool_calls", message: { role: "assistant", content: null, tool_calls: toolCalls, ...observations } }], usage: stats });
       }
       const answer = (result as z.infer<typeof turnResult> | undefined)?.text ?? "";
       if (firstTurn && allowTools && looksRefused(answer)) {
         // The engine reads this code as "the provider refused to run the pentest" and stops the run cleanly.
         throw new BridgeError(400, "The model declined this security test.", "cyber_policy");
       }
-      return Response.json({ id, object: "chat.completion", created, model: target.model, choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: answer } }], usage: stats });
+      return Response.json({ id, object: "chat.completion", created, model: target.model, choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: answer, ...observations } }], usage: stats });
     } catch (error) {
       if (error instanceof SubscriptionFailure && error.kind === "refusal") {
         throw new BridgeError(400, error.message, firstTurn && allowTools ? "cyber_policy" : "turn_refused");
