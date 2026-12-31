@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { LiveSnapshot } from "../web/src/pages/pentests/live-records";
-import { mergeReviews, reviewLog, reviewRecord, type ReviewDraft } from "../web/src/pages/pentests/task-reviews";
+import { mergeReviews, reviewLog, reviewReceipts, reviewRecord, type ReviewDraft } from "../web/src/pages/pentests/task-reviews";
 
 function memoryStorage() {
   const values = new Map<string, string>();
@@ -108,4 +108,24 @@ test("local reviews project to Trace without changing run time, source rows or g
   expect(snapshot.rows).toHaveLength(1);
   expect(mergeReviews(joined, reviews)).toEqual(joined);
   expect(mergeReviews(joined, [])).toEqual(snapshot);
+});
+
+test("a sent review keeps its command id and shows only what the run recorded", () => {
+  const commandId = "h:12345678-1234-1234-1234-123456789abc";
+  const log = reviewLog(memoryStorage(), "a", "b");
+  const review = log.append({ ...note, intent: "Hint", commandId }).reviews[0]!;
+  expect(log.read().reviews[0]!.commandId).toBe(commandId);
+  // Notes are private, and a command id must be one the server issued.
+  expect(log.append({ ...note, commandId }).error).toBeDefined();
+  expect(log.append({ ...note, intent: "Hint", commandId: "other" }).error).toBeDefined();
+  const events = [
+    { at: "", event: "hitl", action: "review", id: commandId, status: "queued" },
+    { at: "", event: "hitl", action: "review", id: commandId, ok: true },
+    { at: "", event: "review_delivered", id: commandId, worker: "w2" },
+    { at: "", event: "review_delivered", id: commandId, worker: "w2" },
+  ];
+  const statuses = [0, 1, 2, 3, 4].map(n => reviewRecord(review, reviewReceipts(events.slice(0, n))).status);
+  expect(statuses).toEqual(["Sent to the run", "Queued for the run", "Accepted by the run", "Delivered to Worker 02", "Delivered to Worker 02"]);
+  const refused = reviewReceipts([{ at: "", event: "hitl", action: "review", id: commandId, ok: false, reason: "task_not_waiting" }]);
+  expect(reviewRecord(review, refused).status).toContain("left the queue");
 });

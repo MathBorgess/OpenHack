@@ -24,8 +24,8 @@ const fixture = () => buildLiveSnapshot(run, false, {
   transcript: JSON.stringify({ event: "model_response", at, worker: "w2", output_text: "Unlinked response" }),
 }, t => t);
 
-const render = (data: PentestLiveResponse, live = true, stale = false) =>
-  renderToStaticMarkup(createElement(TasksPage, { data, live, stale, overviewHref: "#/overview" }));
+const render = (data: PentestLiveResponse, live = true, stale = false, targets?: string[]) =>
+  renderToStaticMarkup(createElement(TasksPage, { data, live, stale, targets, overviewHref: "#/overview" }));
 
 test("Tasks exposes the selected task, separate agent trace, hypotheses, review and source gaps", () => {
   const data = fixture();
@@ -68,4 +68,27 @@ test("annotations apply by scope and review ordering leaves the recorded priorit
   expect(matchesTask(first!, "Reviewed", "WORKER 02", reviewed)).toBe(true);
   expect(matchesTask(second!, "Reviewed", "", reviewed)).toBe(false);
   expect(matchesTask(third!, "Closed", "sample", reviewed)).toBe(true);
+});
+
+test("sending is offered only while the run can receive reviews, and a new draft starts as a private note", () => {
+  const data = fixture();
+  expect(render(data)).not.toContain("Send to run");
+  expect(render(data, true, true, ["example.com"])).not.toContain("Send to run");
+  const html = render(data, true, false, ["example.com"]);
+  expect(html).toContain("Send to run");
+  expect(html).toContain("Notes stay private");
+});
+
+test("a recorded delivery reaches the worker's trace with the review it carried", () => {
+  const id = "h:12345678-1234-1234-1234-123456789abc";
+  const live = buildLiveSnapshot(run, false, { events: [
+    node("intent", "intent:1", "Check editions", { worker: "w2", status: "claimed" }),
+    { at, event: "hitl", action: "review", id, status: "queued", intent: "intent:private", text: "Use the second edition" },
+    { at, event: "hitl", action: "review", id, ok: false, reason: "private reason" },
+    { at, event: "review_delivered", id, fact: "fact:operator:" + id, worker: "w2", intent: "intent:1" },
+  ] }, t => t);
+  expect(JSON.stringify(live)).not.toMatch(/intent:private|private reason/);
+  expect(liveSnapshot(live).rows.find(r => r.status === "Delivered")).toMatchObject({
+    agent: "Worker 02", intent: "intent:1", guidance: { id, text: "Use the second edition", included: true, cited: false },
+  });
 });

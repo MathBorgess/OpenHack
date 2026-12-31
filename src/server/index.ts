@@ -107,7 +107,7 @@ const hitlCommandSchema = z.object({
     "steer", "kill", "resume", "message", "approve_allowlist", "reject_allowlist",
     "gate_explore", "gate_deny", "gate_chaining", "gate_suggest", "gate_proceed", "gate_rerun_recon",
     "provide_otp", "request_login", "provide_session", "extend_time", "answer_operator_check", "update_invariant",
-    "batch_approve", "batch_finish",
+    "batch_approve", "batch_finish", "review",
   ]),
   intent: z.string().trim().min(1).max(200).optional(),
   focus: z.string().trim().max(500).optional(),
@@ -148,6 +148,11 @@ const hitlCommandSchema = z.object({
   // batch_approve / batch_finish: human-gated exploration batch controls.
   batchId: z.string().trim().min(1).max(100).optional(),
   selectedIds: z.array(z.string().trim().min(1).max(200)).max(20).optional(),
+  // review: a Tasks page review for the running agents. taskKey is the run-scoped public key of the task.
+  taskKey: z.string().regex(/^task-[a-f\d]{64}$/).optional(),
+  reviewIntent: z.enum(["hint", "correction", "requirement", "priority"]).optional(),
+  reviewScope: z.enum(["task", "agent", "run"]).optional(),
+  worker: z.string().regex(/^w\d{1,4}$/).optional(),
   confirmed: z.boolean(),
 }).strict().superRefine((data, ctx) => {
   if (!HITL_CONSENT_EXEMPT.has(data.action) && data.confirmed !== true) {
