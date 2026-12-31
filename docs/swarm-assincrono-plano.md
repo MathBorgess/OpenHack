@@ -68,13 +68,20 @@ Runs locais com cognição. Servem de referência, não de benchmark: alvos, mod
 
 Cada fase é um PR separado, com a própria interface e um critério para seguir.
 
+**Situação em 2026-12-31:** as fases 2 a 6 estão no código, com as exceções anotadas em cada uma e em
+[pasta-fora-da-entrega.md](pasta-fora-da-entrega.md). Foram verificadas só com testes offline e o modelo falso. **Nenhum critério
+"Seguir se" que depende de runs reais foi medido**, e eles continuam em aberto.
+
 ### Fase 0 — Medir e desbloquear o operador *(entregue em `5580445`)*
 Medição de `worker_idle_start`/`worker_idle_end` em tempo ativo, recusas por motivo, tokens por papel e aplicação de `hitl-commands.jsonl` fora do `_lock` do Planner.
 
 ### Fase 1 — Abertura e saída *(entregue em `71b9bc2`, `2e0e296`, `2aaa685`)*
 Saída única sem encerramento precoce, abertura assíncrona com `seed_dag`, teto `max_open`, `seq` monotônico e estado `superseded` para tarefas `open`.
 
-### Fase 2 — Juntar em vez de recusar
+### Fase 2 — Juntar em vez de recusar *(código entregue; critério não medido)*
+**Entregue:** fusão com evidência e origem, entrega pelo `news()`, reabertura só por mudança registrada (≤ 2×) e `task_enqueue` com os limites do item 4.
+**Falta:** medir a queda das recusas por duplicata em runs reais.
+
 1. Trocar a recusa por fusão: a tarefa existente recebe a nova evidência e a origem. Hash exato como atalho, depois `_find_duplicate_intent`.
 2. A fusão nunca altera o foco de uma tarefa `claimed`: a evidência chega pelo mesmo canal de `news()` usado pelas reviews.
 3. Reabrir conhecimento negativo só com credencial nova, outro nível de ator ou probe com resultado diferente; no máximo 2 vezes por chave.
@@ -83,7 +90,10 @@ Saída única sem encerramento precoce, abertura assíncrona com `seed_dag`, tet
 **Testes:** duas propostas iguais viram uma tarefa com duas evidências; debrief novo sozinho não reabre; o limite de filhas resiste a chamadas paralelas.
 **Seguir se:** recusas por duplicata caem pelo menos 80% sem aumento de tarefas repetidas.
 
-### Fase 3 — Base PASTA no modelo e no Planner consultivo (Estágios 1, 2, 4 e 5)
+### Fase 3 — Base PASTA no modelo e no Planner consultivo (Estágios 1, 2, 4 e 5) *(código entregue; critério não medido)*
+**Entregue:** eventos `pasta_scope` e `threat_model`, até 6 lacunas para o Planner, `threat_ids` separado de `cites`, `B1` e a interface.
+**Falta:** usar a recência da `kb.db` (só KEV e EPSS contam hoje) e medir tokens do Planner e achados em runs reais.
+
 *(Incorpora `B1` e evolui `B3` sem correlação SAST e sem campos novos no formulário.)*
 
 1. **PASTA 1 (Objetivos):** derivar `business_goals`, `security_requirements` e `compliance_frameworks` apenas das notas existentes (`rules.notes`, `focus-area:*`, `ctf`) e verticais inferidas (`domain_logic.py`). Sem menção declarada = `"Não registrado"`.
@@ -96,7 +106,12 @@ Saída única sem encerramento precoce, abertura assíncrona com `seed_dag`, tet
 **Testes:** nenhum CWE/WSTG solto; citar `threat_ids` não eleva prioridade; conformidade não declarada fica `"Não registrado"`; lead DAST/CVE ou resposta do alvo nunca confirma nem exclui ameaça; Baseline idêntico.
 **Seguir se:** cenários PASTA 4–5 aparecem ligados a ativos e tarefas sem alta relevante de tokens do Planner e sem perda de achados.
 
-### Fase 4 — Modelagem e simulação de ataques (PASTA 6), Prioridade em camadas & Novo ramo a partir de nó
+### Fase 4 — Modelagem e simulação de ataques (PASTA 6), Prioridade em camadas & Novo ramo a partir de nó *(entregue em parte)*
+**Entregue:** `attack_tree`, linha de simulação do worker, `branch_from_node` com consentimento e a interface.
+**Só comparação:** a ordem em camadas é gravada em `priority_shadow` e **não está ativa**: o `claim()` segue a ordem anterior. Na
+comparação, só o P10 do operador é a camada 1. Uma prioridade menor dada por ele entra na pontuação e pode ser passada pela espera.
+**Falta:** rodar o `compare_ranking.py` sobre runs pós-Fase 2 e decidir a ativação.
+
 1. **Attack Trees (PASTA 6):** materializar sobre o grafo da Fase 2 (`task_enqueue`, `parent_refs`, `chain:*`, `derived_from`, `unlocks`, `falsifies`, `superseded`) a árvore de ataque por cenário PASTA 4: raiz (cenário/objetivo), pré-condições AND/OR (sessão, segunda conta, foothold), passos/tarefas e folhas (probes + controle + veredito).
    - Mapear deterministicamente **CWE → CAPEC → MITRE ATT&CK** via `kb.db` (`kb_related`); sem ligação no banco, não inventar.
    - O worker recebe uma linha de simulação: cenário, ramo da árvore, papéis necessários, pré-condições satisfeitas e evidência que encerra o teste.
@@ -111,7 +126,10 @@ Saída única sem encerramento precoce, abertura assíncrona com `seed_dag`, tet
 **Testes:** nenhuma combinação passa o operador; toda tarefa pronta acaba sendo escolhida; replay determinístico; Attack Tree sem técnica ATT&CK inventada; novo ramo preserva o nó original imutável e falha sem consentimento (`confirmed !== true`).
 **Seguir se:** no `compare_ranking.py` sobre runs pós-Fase 2, tarefas com achados **confirmados** sobem ou mantêm posição.
 
-### Fase 5 — Contexto enxuto orientado a PASTA
+### Fase 5 — Contexto enxuto orientado a PASTA *(código entregue; critério não medido)*
+**Entregue:** saída de comando do worker limitada a 8.000 bytes, com o resto em arquivo, e Planner por mudanças, com visão completa na abertura, no Resume e a cada 6 passos no máximo.
+**Falta:** medir os tokens não cacheados por achado confirmado. `memory_search` e modos de fidelidade ficaram fora.
+
 1. **Workers primeiro**, por serem a maior parte da entrada: medir o que cresce por turno (saída de ferramentas, histórico, releituras) e reduzir com `graph_node_detail` e `expand_digest`, que já existem. O primeiro turno segue limitado a 8.800 caracteres, levando a fatia PASTA da tarefa (fronteira/papéis, cenário, ramo da Attack Tree e pré-condições).
 2. **Planner por deltas**, reaproveitando `PropagationLedger` e o `since_rev` do ORIENT, sem um segundo registro de eventos. Visão completa na abertura, no Resume e em intervalos fixos.
 3. Manter o prefixo estável: hoje 48–77% da entrada do Planner vem do cache; todos os deltas entram na cauda dinâmica.
@@ -119,7 +137,11 @@ Saída única sem encerramento precoce, abertura assíncrona com `seed_dag`, tet
 
 **Seguir se:** tokens **não cacheados** por achado confirmado caem pelo menos 25%, sem perda de achados.
 
-### Fase 6 — Análise de risco, impacto de negócio, reteste e risco residual (PASTA 7)
+### Fase 6 — Análise de risco, impacto de negócio, reteste e risco residual (PASTA 7) *(entregue em parte)*
+**Entregue:** impacto, ordem das correções, origem do vetor CVSS, reteste honesto (`D1`), risco residual e exportação pelos 7 estágios.
+**Fora:** a ação Retestar (`D2`) e o registro de alterações no alvo (`D3`). A tela lê `target_change`, mas nenhum motor o escreve.
+**Falta:** conferir em runs reais se o Markdown explica a run sozinho.
+
 *(Incorpora a Trilha D de `docs/pentest-auditavel-plano.md`.)*
 
 1. **Impacto de negócio e conformidade:** ligar achados **validados** (`validation = validated`, CVSS 4.0 com origem do vetor explícita) aos objetivos/conformidade do PASTA 1, ativo do PASTA 2 e Attack Tree comprovada do PASTA 6, separando *Observado*, *Declarado* e *Inferido*.
