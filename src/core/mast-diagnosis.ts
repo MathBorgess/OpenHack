@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import type { Settings } from "../shared/contracts";
 import type { MastReport } from "../shared/mast";
-import type { DiagnosisConsent, DiagnosisView } from "../shared/mast-diagnosis";
+import type { DiagnosisConsent, DiagnosisSelection, DiagnosisView } from "../shared/mast-diagnosis";
 import { customRefId, isCustomRef, providerLabel } from "../shared/providers";
 import type { AgentClient } from "../harnesses/code-scanning/openai";
 import { diagnosisSample, runDiagnosis, storedResult, validateDiagnosis } from "../harnesses/pentest/mast/diagnosis";
@@ -30,7 +30,7 @@ function targetOf(settings: Settings): DiagnosisView["target"] {
   const endpoint = isCustomRef(ref) ? settings.customEndpoints?.find(e => e.id === customRefId(ref)) : undefined;
   return {
     id: digest(["mast-diagnosis-v1", ref, settings.model, settings.reasoning, endpoint]),
-    label: providerLabel(ref, settings.customEndpoints), model: settings.model,
+    provider: ref, label: providerLabel(ref, settings.customEndpoints), model: settings.model,
   };
 }
 
@@ -49,9 +49,15 @@ export class MastDiagnoses {
     await Promise.allSettled(this.pending.values());
   }
 
-  private async snapshot(id: string, runId: string) {
+  private async snapshot(id: string, runId: string, selection?: DiagnosisSelection) {
     const report = await this.deps.read(id, runId); // validates ownership and terminal status
-    const settings = await this.deps.settings();
+    const current = await this.deps.settings();
+    // A local override is never written to Settings. Reasoning options belong to the default model.
+    if (selection && isCustomRef(selection.provider)
+        && !current.customEndpoints?.some(e => e.id === customRefId(selection.provider))) throw new DiagnosisChanged();
+    const settings = selection && (selection.provider !== current.provider || selection.model !== current.model)
+      ? { ...current, provider: selection.provider, model: selection.model, reasoning: undefined }
+      : current;
     const target = targetOf(settings);
     const key = digest([id, runId, report.revision, report.outcome, target.id]);
     const sample = diagnosisSample(report);
@@ -81,13 +87,13 @@ export class MastDiagnoses {
     return { key, path, folder, sample, settings, base, read };
   }
 
-  async view(id: string, runId: string): Promise<DiagnosisView> {
-    const snapshot = await this.snapshot(id, runId);
+  async view(id: string, runId: string, selection?: DiagnosisSelection): Promise<DiagnosisView> {
+    const snapshot = await this.snapshot(id, runId, selection);
     return this.pending.has(snapshot.key) ? { ...snapshot.base, status: "running" } : snapshot.read();
   }
 
   async generate(id: string, runId: string, consent: DiagnosisConsent): Promise<DiagnosisView> {
-    const snapshot = await this.snapshot(id, runId);
+    const snapshot = await this.snapshot(id, runId, consent.selection);
     const { base, key } = snapshot;
     if (!consent.consent || base.target.id !== consent.target || base.revision !== consent.revision) throw new DiagnosisChanged();
     if (base.status === "empty") return base;
@@ -102,7 +108,7 @@ export class MastDiagnoses {
         if (current.status !== "idle" && (!current.retry || current.retry !== consent.retry)) return current;
         if (current.status === "idle" && consent.retry) throw new DiagnosisChanged();
         const assertCurrent = async () => {
-          if ((await this.snapshot(id, runId)).key !== key) throw new DiagnosisChanged();
+          if ((await this.snapshot(id, runId, consent.selection)).key !== key) throw new DiagnosisChanged();
         };
         await assertCurrent();
         const receipt = { key, attempt: crypto.randomUUID(), started: Date.now() };

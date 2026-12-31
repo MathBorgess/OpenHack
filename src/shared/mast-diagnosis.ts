@@ -1,8 +1,15 @@
 import { z } from "zod";
+import { providerIds, type ProviderRef } from "./providers";
+
+export const diagnosisSelection = z.object({
+  provider: z.union([z.enum(providerIds), z.string().regex(/^custom:[a-f0-9-]{36}$/).transform(value => value as ProviderRef)]),
+  model: z.string().trim().min(1).max(200).regex(/^[^\u0000-\u001f\u007f]+$/),
+}).strict();
+export type DiagnosisSelection = z.infer<typeof diagnosisSelection>;
 
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 export const diagnosisConsent = z.object({
-  consent: z.literal(true), revision: hash, target: hash,
+  consent: z.literal(true), revision: hash, target: hash, selection: diagnosisSelection.optional(),
   // An uncertain provider call must never be reissued on a page reload.
   retry: z.string().uuid().optional(),
 }).strict();
@@ -18,7 +25,7 @@ export interface DiagnosisItem {
   hypothesis: string; alternative: string; change: string; test: string; criterion: string;
 }
 export interface DiagnosisView {
-  target: { id: string; label: string; model: string };
+  target: DiagnosisSelection & { id: string; label: string };
   revision: string;
   status: "idle" | "running" | "ready" | "failed" | "uncertain" | "empty";
   sampled: number;

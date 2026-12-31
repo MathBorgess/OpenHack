@@ -7,7 +7,7 @@ import { readCredentials, type CredentialProvider } from "../core/credentials";
 import { defaultKbPath, kbStats, searchKb, syncKb } from "../core/kb";
 import { engineRoot as findEngineRoot } from "../harnesses/pentest/engine";
 import { DiagnosisChanged } from "../core/mast-diagnosis";
-import { diagnosisConsent } from "../shared/mast-diagnosis";
+import { diagnosisConsent, diagnosisSelection } from "../shared/mast-diagnosis";
 import { AccountError, type OpenHackAccount } from "../core/account";
 import { KeyRejectedError } from "../providers/models";
 import type { ProviderId, ProviderRef } from "../shared/providers";
@@ -446,7 +446,14 @@ export function startDashboard(options: DashboardOptions): Bun.Server<void> {
             const service = workspace.mastDiagnoses;
             if (!service) throw new HttpError(404, "Diagnosis unavailable in this install.");
             const [, id = "", runId = ""] = diagnosisMatch;
-            if (method === "GET") return json(await service.view(id, runId));
+            if (method === "GET") {
+              if (!url.search) return json(await service.view(id, runId));
+              const query = Object.fromEntries(url.searchParams);
+              const choice = diagnosisSelection.safeParse(query);
+              if (!choice.success || url.searchParams.size !== 2) throw new HttpError(400, "Invalid diagnosis model.");
+              return json(await service.view(id, runId, choice.data));
+            }
+            if (url.search) throw new HttpError(400, "Use the request body for diagnosis consent.");
             if (method !== "POST") throw new HttpError(405, "Method not allowed.");
             const consent = diagnosisConsent.safeParse(await body(request));
             if (!consent.success) throw new HttpError(400, "Invalid diagnosis request.");

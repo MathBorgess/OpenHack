@@ -24,7 +24,9 @@ Line numbers count physical lines including unreadable lines. Relative clocks ma
 
 ### Optional provider diagnosis
 
-Local triage runs automatically. For a closed run, **Gerar diagnóstico** in Audit requests one engineering review with the provider and model shown from Settings. Check both before clicking. Provider quotas or charges may apply. Opening the page, refreshing and reading a saved review do not call a model.
+Local triage runs automatically. For a closed run, Audit starts with the provider and model from Settings. **Alterar provedor e modelo** lets you select a connected provider and a model for this run's audit. Opening the selector can request a model list. Custom endpoints also accept a model ID. **Aplicar** remembers this choice in this browser for this run and loads a matching saved diagnosis. It leaves the run configuration and global Settings untouched. **Usar padrão do OpenHack** restores the current Settings choice.
+
+Only **Gerar diagnóstico** or an explicitly authorized retry requests an engineering review. Check the provider and model before clicking. Provider quotas or charges may apply. Changing models, opening the page, refreshing and reading a saved review do not generate a new diagnosis.
 
 The provider receives the terminal outcome, source coverage counts, fixed MAST descriptions and allowlisted aggregate measurements for up to 24 episodes. One episode per represented mode is selected first, then additional examples, with alerts ahead of context within each group. Temporary evidence labels such as `E1` replace local references. Journals, file paths, run IDs, target names, findings, source code, credentials, commands, chats and human notes stay out of the model input. No tools are available. An archive with no eligible episodes requires no diagnosis.
 
