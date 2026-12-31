@@ -18,6 +18,12 @@ export const reopenKinds = new Map([
   ["hypothesis", "a reopened hypothesis"],
 ]);
 
+/** What became of evidence that was added to a task after its last worker could receive it. */
+export const mergeOutcomes = new Map([
+  ["moved", "passed to the task that continues this one"], ["follow_up", "led to a follow-up"],
+  ["set_aside", "checked and set aside, no follow-up"], ["unread", "set aside, its requests are missing from the record"],
+]);
+
 export function livePriority(value: unknown): number | undefined {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 99 ? value : undefined;
 }

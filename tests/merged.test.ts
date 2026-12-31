@@ -50,6 +50,18 @@ test("Tasks and Live show how much evidence was added, never the note or an unkn
   expect(page(buildLiveSnapshot(run, false, { events: events.slice(0, 1) }, text => text))).not.toContain("Evidence added");
 });
 
+test("Tasks says what became of evidence that came too late, and nothing for an unknown outcome", () => {
+  const page = (data: object) => {
+    const live = buildLiveSnapshot(run, false, { events: [...events, update(data)] }, text => text);
+    return renderToStaticMarkup(createElement(TasksPage, { data: live, live: false, stale: false, overviewHref: "#/overview" }));
+  };
+  expect(page({ merge_settled: 2, merge_outcome: "moved" })).toContain("1 not delivered to a worker: passed to the task that continues this one.");
+  expect(page({ merge_settled: 2, merge_outcome: "unread" })).toContain("set aside, its requests are missing from the record.");
+  const unknown = page({ merge_settled: 2, merge_outcome: "zz-outcome" });
+  expect(unknown).toContain("1 not delivered to a worker.");
+  expect(unknown).not.toContain("zz-outcome");
+});
+
 test("Second planner names a merge, even one that raised the priority, and nothing for its delivery", () => {
   expect(plannerTrail(events).map(item => item.action)).toEqual(["emitted", "merged"]);
   expect(plannerTrail(events)[1]).toMatchObject({ intentId: "intent:orders", cites: ["probe:0007"] });
