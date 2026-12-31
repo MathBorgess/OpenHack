@@ -111,7 +111,7 @@ test("the MAST audit keeps the superseded label and does not read the state as c
 });
 
 test("the new refusal rules are known and read as plain English; the others stay as recorded", () => {
-  const refusals = { queue_full: 4, task_not_waiting: 3, unknown_replacement: 2, reopen_limit: 1, route_family_saturated: 1 };
+  const refusals = { queue_full: 4, task_not_waiting: 3, unknown_replacement: 2, reopen_limit: 1, route_family_saturated: 1, child_limit: 2, depth_limit: 1, out_of_scope: 1 };
   const result = audit({ refused_intents: [{ intent: "intent:a", rule: "queue_full", reason: "16 waiting", op: "create" }] }, [
     { event: "swarm_started", workers: 1, active_seconds: 0, elapsed_seconds: 1 },
     { event: "swarm_refusals", refusals, elapsed_seconds: 2 },
@@ -120,7 +120,7 @@ test("the new refusal rules are known and read as plain English; the others stay
   expect(result.diagnostics.find(item => item.id === "refused")!.detail).toBe("Task queue full × 1");
   const html = renderToStaticMarkup(createElement(AuditPanels, { audit: result, live: false }));
   for (const text of ["Task queue full 4", "Task no longer waiting 3", "Replacement task not available 2", "Reopen limit reached 1",
-    "route family saturated 1"]) expect(html).toContain(text);
+    "route family saturated 1", "Follow-up limit of a task reached 2", "Follow-ups too deep 1", "Outside the scope 1"]) expect(html).toContain(text);
   expect(html).not.toContain("queue_full");
 });
 
