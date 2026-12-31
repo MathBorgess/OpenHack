@@ -3,8 +3,10 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { buildRunPlan, type PlanSources } from "../src/harnesses/pentest/run-plan";
 import type { PentestRun } from "../src/shared/pentest";
-import { PlanPanels } from "../web/src/pages/pentests/PlanPage";
-import { ThreatDetail } from "../web/src/pages/pentests/PlanThreats";
+import type { PentestRunActivity } from "../src/shared/pentest";
+import { TraceTab } from "../web/src/pages/pentests/PentestRunPage";
+import { PlanContent, PlanPanels } from "../web/src/pages/pentests/PlanPage";
+import { ThreatDetail, ThreatDrawer, ThreatSheet } from "../web/src/pages/pentests/PlanThreats";
 import { RUN_TABS } from "../web/src/pages/pentests/routes";
 
 const at = "2026-12-30T12:00:00Z";
@@ -87,4 +89,43 @@ test("the threat detail leaves a step without a record empty and links to the st
   expect(tried).toMatch(/#\/pentests\/p\/runs\/r\/tasks\/task-[0-9a-f]{64}/);
   expect(tried).toMatch(/#\/pentests\/p\/runs\/r\/trace\/task-[0-9a-f]{64}/);
   expect(tried).not.toContain("intent:a");
+});
+
+test("long tables show eight rows, fold the rest and say how many were cut", () => {
+  const routes = Array.from({ length: 300 }, (_, i) => ({ at, event: "asset", url: `https://www.example.test/r${i}`, path: `/r${i}`, status: 200 }));
+  const recorded = { rules: { destructive: false }, scope: ["www.example.test"], credentials: [] };
+  const coverage = { routes: Array.from({ length: 300 }, (_, i) => ({ method: "GET", path: `/r${i}`, classes: ["injection"], identities: ["anonymous"] })) };
+  const page = html(sources("baseline", { recorded, setup: { scope: ["www.example.test"] }, events: routes, report: { ...threatReport, findings: [], coverage } }));
+  expect(page).toContain("<strong>300 threats</strong> · Inconclusive: 300");
+  for (const text of ["100 of 300 shown.", "50 of 300 shown.", "200 of 300 shown.", "Show 92 more", "Show 42 more"]) expect(page).toContain(text);
+  const first = page.slice(page.indexOf("<caption>STRIDE by route group</caption>"), page.indexOf("Show 42 more"));
+  expect(first.match(/<tr>/g)).toHaveLength(9);
+  // The one answer for a whole column is said in its header, not in every row.
+  expect(first.match(/plan-column-note/g)).toHaveLength(2);
+  expect(first).toContain('Denial of service<span class="plan-column-note">Excluded by the rules</span>');
+});
+
+test("the Plan tab opens the threat of its address, or says why it cannot", () => {
+  const plan = buildRunPlan(sources("baseline", { events: [], report: threatReport })), props = { plan, id: "p", runId: "r" };
+  const [threat] = plan.model.threats.items;
+  const children = PlanContent({ ...props, threatKey: threat!.key }).props.children as { type: unknown; props: { threatKey?: string } }[];
+  expect(children.find((item) => item.type === ThreatDrawer)?.props.threatKey).toBe(threat!.key);
+  const sheet = (threatKey: string, input = plan) => renderToStaticMarkup(createElement(ThreatSheet, { ...props, plan: input, threatKey }));
+  expect(sheet(threat!.key)).toContain("What speaks against it");
+  expect(sheet("th-gone")).toContain("This threat is not in the current plan.");
+  expect(sheet("th-gone")).not.toContain("limit");
+  const cut = { ...plan, model: { ...plan.model, threats: { ...plan.model.threats, total: 900 } } };
+  expect(sheet("th-gone", cut)).toContain("threats over this page&#x27;s limit");
+});
+
+test("a task link opens Trace on the agent that worked on it", () => {
+  const entry = (assignment: number, taskKey: string, title: string) => ({ at, stage: "testing", kind: "command", title, worker: "w1", assignment, taskKey });
+  const activity = { trace: [entry(1, "task-a", "First command"), entry(2, "task-b", "Second command")] } as unknown as PentestRunActivity;
+  const run = { id: "r", state: "complete", events: [] } as never;
+  const trace = (taskKey?: string) => renderToStaticMarkup(createElement(TraceTab, { run, activity, taskKey }));
+  expect(trace("task-b")).toContain("Second command");
+  expect(trace("task-b")).not.toContain("First command");
+  expect(trace()).toContain("First command");
+  expect(trace("task-gone")).toContain("The linked task has no entry in this trace.");
+  expect(trace("task-gone")).toContain("First command");
 });

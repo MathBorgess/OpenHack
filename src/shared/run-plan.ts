@@ -105,7 +105,7 @@ export interface PlanBoundary {
   id: PlanBoundaryId; name: string; invariant: string;
   exists: PlanFact;
   /** A separate question from `exists`: seeing a login page does not show that the login holds. */
-  held: "not_tested" | "inconclusive" | "held" | "crossed" | "mixed";
+  held: "not_tested" | "inconclusive" | "held" | /** Held on some routes, while another threat on it is a lead or has no clear result. */ "partial" | "crossed" | "mixed";
   threats: number;
   crossed: { key: string; text: string }[];
 }
@@ -150,7 +150,10 @@ export interface PlanThreatModel {
   flows: PlanList<PlanFlow>;
   boundaries: PlanBoundary[];
   matrix: PlanList<PlanMatrixRow>;
+  /** Holds every threat that the lists above link to. */
   threats: PlanList<PlanThreat>;
+  /** All the threats by state, including those over the limit of the list. */
+  states: Partial<Record<PlanThreatState, number>>;
   unanticipated: PlanList<PlanUnanticipated>;
   /** Attempts and tasks that fit more than one row, or none. */
   unplaced: { attempts: number; tasks: number };
