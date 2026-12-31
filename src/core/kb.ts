@@ -14,6 +14,8 @@ import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+// Kept inside the engine folder so the CLI bundles it and the runner image carries the same file.
+import cweWstg from "../harnesses/pentest/engine/src/ph4/assets/cwe_wstg.json";
 
 export type KbSource =
   | "cwe"
@@ -123,32 +125,6 @@ const ALLOWED_SOURCES = new Set<string>([
   "cwe", "capec", "wstg", "attack", "business_logic",
   "cisa_kev", "osv", "ghsa", "nvd", "google_vrp", "notholy_cke",
 ]);
-
-const BUNDLED_CWE_WSTG_EDGES: readonly [string, readonly string[]][] = [
-  ["CWE-639", ["WSTG-ATHZ-04", "WSTG-APIT-02", "WSTG-ATHZ-02"]],
-  ["CWE-862", ["WSTG-ATHZ-02", "WSTG-ATHZ-03", "WSTG-APIT-02"]],
-  ["CWE-863", ["WSTG-ATHZ-02", "WSTG-ATHZ-03", "WSTG-ATHZ-04"]],
-  ["CWE-285", ["WSTG-ATHZ-02", "WSTG-ATHZ-03"]],
-  ["CWE-287", ["WSTG-ATHN-04", "WSTG-ATHN-05", "WSTG-SESS-01"]],
-  ["CWE-288", ["WSTG-ATHN-04", "WSTG-ATHN-09", "WSTG-BUSL-06"]],
-  ["CWE-306", ["WSTG-ATHN-04", "WSTG-APIT-01", "WSTG-ATHZ-02"]],
-  ["CWE-347", ["WSTG-SESS-10", "WSTG-ATHN-04"]],
-  ["CWE-89", ["WSTG-INPV-05"]],
-  ["CWE-78", ["WSTG-INPV-12"]],
-  ["CWE-94", ["WSTG-INPV-11", "WSTG-INPV-18"]],
-  ["CWE-1336", ["WSTG-INPV-18"]],
-  ["CWE-918", ["WSTG-INPV-19"]],
-  ["CWE-79", ["WSTG-INPV-01", "WSTG-INPV-02", "WSTG-CLNT-01"]],
-  ["CWE-942", ["WSTG-CLNT-07"]],
-  ["CWE-434", ["WSTG-BUSL-08", "WSTG-BUSL-09"]],
-  ["CWE-22", ["WSTG-ATHZ-01"]],
-  ["CWE-552", ["WSTG-CONF-04", "WSTG-CONF-05", "WSTG-ATHZ-01"]],
-  ["CWE-502", ["WSTG-INPV-11"]],
-  ["CWE-362", ["WSTG-BUSL-01", "WSTG-BUSL-04"]],
-  ["CWE-840", ["WSTG-BUSL-01", "WSTG-BUSL-05", "WSTG-BUSL-06"]],
-  ["CWE-444", ["WSTG-INPV-15"]],
-  ["CWE-601", ["WSTG-CLNT-04"]],
-];
 
 const FORBIDDEN_SECRET_RE =
   /(?:AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|sk_live_[A-Za-z0-9]{16,}|xox[baprs]-[A-Za-z0-9-]{10,})/;
@@ -584,12 +560,13 @@ export function seedBundledKb(db: Database, knowledgeDataDir: string): SyncSourc
     results.push(stageAndPromote(db, src, entries));
   }
   results.push(stageAndPromote(db, "business_logic", BUNDLED_BUSINESS_LOGIC));
-  // Seed curated CWE -> OWASP WSTG test checklist edges idempotently.
+  // Replace the curated CWE -> OWASP WSTG test edges, so ids from an earlier edition do not stay behind.
   const insertRel = db.prepare(
     "INSERT OR IGNORE INTO kb_relations (src_id, dst_id, relation, source) VALUES (?, ?, ?, ?)",
   );
   const txRel = db.transaction(() => {
-    for (const [cweId, wstgs] of BUNDLED_CWE_WSTG_EDGES) {
+    db.run("DELETE FROM kb_relations WHERE relation = 'tested_by_wstg' AND source = 'wstg'");
+    for (const [cweId, wstgs] of Object.entries(cweWstg)) {
       for (const wstgId of wstgs) {
         insertRel.run(`cwe:${cweId}`, `wstg:${wstgId}`, "tested_by_wstg", "wstg");
       }
