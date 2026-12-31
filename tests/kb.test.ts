@@ -11,6 +11,8 @@ import {
   syncKb,
   validateKbEntry,
 } from "../src/core/kb";
+import cweWstg from "../src/harnesses/pentest/engine/src/ph4/assets/cwe_wstg.json";
+import { threatCatalogue } from "../src/harnesses/pentest/threat-catalogue";
 import { LocalPentests } from "../src/harnesses/pentest/pentests";
 import type { HarnessLauncher } from "../src/harnesses/pentest/runner";
 import { collectWaybackHosts, fetchWaybackDiffSeeds, fetchWaybackDiffSeedsMulti, isPublicWaybackHost } from "../src/core/wayback";
@@ -685,6 +687,28 @@ test("Dashboard loopback API exposes /api/kb/status, /api/kb/sync, /api/kb/searc
   ]);
   expect(bg?.state).toBe("waiting");
   expect(bg?.batches[0]?.items[0]?.id).toBe("slice:1");
+});
+
+test("every seeded CWE -> WSTG edge names a bundled test, agrees with the threat catalogue and replaces older ids", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "openhack-kb-wstg-"));
+  roots.push(dir);
+  const db = openKb(join(dir, "kb.db"));
+  seedBundledKb(db, KNOWLEDGE_DATA_DIR);
+  db.run("INSERT INTO kb_relations (src_id, dst_id, relation, source) VALUES ('cwe:CWE-287', 'wstg:WSTG-ATHN-04', 'tested_by_wstg', 'wstg')");
+  seedBundledKb(db, KNOWLEDGE_DATA_DIR);
+  const edges = db.query("SELECT src_id, dst_id FROM kb_relations WHERE relation = 'tested_by_wstg'").all() as { src_id: string; dst_id: string }[];
+  const tests = new Set((db.query("SELECT id FROM kb_entries WHERE source = 'wstg'").all() as { id: string }[]).map(row => row.id));
+  db.close();
+
+  expect(edges.filter(edge => !tests.has(edge.dst_id))).toEqual([]);
+  const bridge = new Map<string, string[]>();
+  for (const { src_id, dst_id } of edges) bridge.set(src_id.slice(4), [...(bridge.get(src_id.slice(4)) ?? []), dst_id.slice(5)]);
+  const sorted = (table: Iterable<[string, string[]]>) => Object.fromEntries([...table].map(([cwe, ids]) => [cwe, [...ids].sort()]));
+  expect(sorted(bridge)).toEqual(sorted(Object.entries(cweWstg)));
+  expect(threatCatalogue.rules.filter(rule => bridge.has(rule.cwe) && !rule.wstg.every(id => bridge.get(rule.cwe)!.includes(id)))).toEqual([]);
+  expect(bridge.get("CWE-89")).toEqual(["WSTG-INJT-04"]);
+  expect(bridge.get("CWE-918")).toEqual(["WSTG-INJT-18"]);
+  expect(bridge.get("CWE-287")).not.toContain("WSTG-ATHN-04");
 });
 
 test("bundled MITRE CAPEC catalog seeds kb_relations (CVE->CWE->CAPEC->ATT&CK) and persists NotHoly cke_related edges", async () => {
