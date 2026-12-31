@@ -5,6 +5,7 @@ import { buildRunPlan, type PlanSources } from "../src/harnesses/pentest/run-pla
 import type { PentestRun } from "../src/shared/pentest";
 import type { PentestRunActivity } from "../src/shared/pentest";
 import { TraceTab } from "../web/src/pages/pentests/PentestRunPage";
+import FlowDiagram, { flowDiagram } from "../web/src/pages/pentests/FlowDiagram";
 import { PlanContent, PlanPanels } from "../web/src/pages/pentests/PlanPage";
 import { ThreatDetail, ThreatDrawer, ThreatSheet } from "../web/src/pages/pentests/PlanThreats";
 import { RUN_TABS } from "../web/src/pages/pentests/routes";
@@ -128,4 +129,59 @@ test("a task link opens Trace on the agent that worked on it", () => {
   expect(trace()).toContain("First command");
   expect(trace("task-gone")).toContain("The linked task has no entry in this trace.");
   expect(trace("task-gone")).toContain("First command");
+});
+
+/** `hosts` hosts with seven route groups each. The last host has the only confirmed finding, on its last group. */
+const manyHosts = (hosts: number) => {
+  const names = Array.from({ length: hosts }, (_, i) => `h${String(i).padStart(2, "0")}.example.test`), groups = [..."abcdefg"].map((letter) => `/${letter}`);
+  return buildRunPlan(sources("baseline", {
+    recorded: { rules: { destructive: false }, scope: ["*.example.test"], credentials: [] },
+    events: names.flatMap((host) => groups.map((path) => ({ at, event: "asset", url: `https://${host}${path}`, path, status: 200 }))),
+    report: { findings: [{ id: "F001", title: "Order search injection", severity: "high", validation: "validated", cwe: "CWE-89", endpoint: `GET https://${names.at(-1)}/g/7`, poc: { status: "unproven" } }], unproven: [], rejected: [],
+      coverage: { routes: [{ method: "GET", path: "/search", classes: ["injection"], identities: ["user"] }] } },
+  })).model;
+};
+
+test("the diagram holds the same flows and boundaries as the table, and says what it groups", () => {
+  for (const hosts of [1, 8, 12]) {
+    const model = manyHosts(hosts), { left, middle, right, lines, hiddenHosts } = flowDiagram(model);
+    expect(model.flows.items.some((flow) => flow.threat)).toBe(true);
+    // Every flow is on one line, whose ends and basis are the flow's own.
+    expect(lines.flatMap((line) => line.flows).sort((a, b) => a - b)).toEqual(model.flows.items.map((_, index) => index));
+    const boxes = new Map([...left, ...middle, ...right].map((box) => [box.id, box]));
+    for (const line of lines) for (const index of line.flows) {
+      const flow = model.flows.items[index]!;
+      for (const [id, name] of [[line.from, flow.from], [line.to, flow.to]] as const) {
+        const box = boxes.get(id)!;
+        expect([box.title, ...box.routes.map((route) => route.name), ...box.folded]).toContain(name);
+      }
+      expect(line.basis).toBe(flow.evidence.basis);
+    }
+    // A route without a recorded host has a box, but it is not counted as a host.
+    expect(middle.at(-1)?.title === "Host not recorded" || middle.at(-2)?.title === "Host not recorded").toBe(true);
+    expect(hiddenHosts).toBe(Math.max(0, hosts - 8));
+
+    const page = renderToStaticMarkup(createElement(FlowDiagram, { model, id: "p", runId: "r" }));
+    for (const box of boxes.values()) expect(page).toContain(`title="${box.title}"`);
+    for (const boundary of model.boundaries) expect(page).toContain(`<strong>${boundary.name.replaceAll("'", "&#x27;")}</strong>`);
+    // The confirmed finding is never folded away, and its link keeps the diagram behind the drawer.
+    for (const flow of model.flows.items) if (flow.threat) expect(page).toContain(`#/pentests/p/runs/r/plan/threat/${flow.threat}?view=diagram`);
+    for (const text of ["solid line", "dashed line", "Observed", "Inferred", "more route group"]) expect(page).toContain(text);
+    expect(page.includes("4 more hosts")).toBe(hosts === 12);
+    expect(page).not.toMatch(/<(?:button|input|form|img)\b|sandbox|proxy/);
+  }
+});
+
+test("the table is the default, and the view stays in the links", () => {
+  const plan = buildRunPlan(sources("baseline", { events: [{ at, event: "asset", url: "https://www.example.test/orders/7", path: "/orders/7", status: 200 }], report: threatReport }));
+  const page = (view?: "table" | "diagram") => renderToStaticMarkup(createElement(PlanPanels, { plan, id: "p", runId: "r", view }));
+  expect(page()).toBe(page("table"));
+  expect(page()).toContain('<a href="#/pentests/p/runs/r/plan" aria-current="true">Table</a><a href="#/pentests/p/runs/r/plan?view=diagram">Diagram</a>');
+  expect(page()).toContain("<caption>Data flows</caption>");
+  expect(page("diagram")).not.toContain("<caption>Data flows</caption>");
+  expect(page("diagram")).toContain(`plan/threat/${plan.model.threats.items[0]!.key}?view=diagram`);
+  // Without a flow there is nothing to draw, so the boundaries stay a table and no switch is offered.
+  const empty = renderToStaticMarkup(createElement(PlanPanels, { plan: buildRunPlan(sources("baseline")), id: "p", runId: "r", view: "diagram" }));
+  expect(empty).toContain("<caption>Trust boundaries</caption>");
+  expect(empty).not.toContain("view=diagram\">Diagram");
 });
