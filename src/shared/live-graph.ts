@@ -10,7 +10,11 @@ export const liveRelations = new Map(Object.entries({
   unlocks: "unlocks", leaked_by: "linked to", supersedes: "supersedes", preserves: "preserves", falsifies: "falsifies",
 }));
 export const liveStatuses = new Set(["pending", "claimed", "blocked", "closed", "open", "falsified", "confirmed", "approved",
-  "rejected", "candidate", "validated", "clean", "found", "expired", "unverified", "complete", "waiting"]);
+  "rejected", "candidate", "validated", "clean", "found", "assisted", "expired", "unverified", "complete", "waiting"]);
+
+export function livePriority(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 99 ? value : undefined;
+}
 
 export function safeLiveLabel(kind: string, clean: string): boolean {
   return liveKinds.has(kind) && !["credential", "capability", "rate_policy"].includes(kind)

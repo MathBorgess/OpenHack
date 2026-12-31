@@ -14,6 +14,20 @@ Open **Pentests → run → Live** to follow the run. The starting point uses th
 
 The ARTEX audit clock records UTC for new transcript events. Baseline keeps its existing format. Live retains undated events for inspection and omits them from timed replay. Old timestamps can have only second precision. The reader groups events that share a timestamp. Unknown result times stay out of historical frames. Elapsed testing time can exclude pauses and cannot establish a UTC timestamp.
 
+## Tasks and human review
+
+Open **Pentests → run → Tasks**. The review queue and its graph use the same sanitized snapshot as Live. The queue starts in descending order of recorded priority. Missing priorities sort last. A task stays selected as its rank changes.
+
+- **Hypotheses** lists the recorded alternatives. Expand one to read its public rationale, inspect cited evidence and open its source in Trace. The discarded count includes explicit rejections and falsifications. A closed status alone tells you nothing about the conclusion. Unavailable references and missing public explanations stay visible as gaps.
+- **Evidence** opens individual graph records. The task trace uses explicit links between records. **Agent turns across tasks** opens the worker’s run history when there is no task-specific turn. A shared worker alone cannot assign a response to a task.
+- **Comment** links a review to the selected hypothesis. Choose **Note**, **Hint**, **Correction** or **Requirement**. The default scope is the selected task. Choosing a named agent or the whole run also shows the annotation on other matching tasks. **Review priority** previews the previous and proposed values. **Save priority** reorders your queue from P10 to P1 and preserves the recorded value.
+- Each save adds a separate local record. Inspect it under **Reviews** in the task trace, in **Trace → local reviews** or in Live. These entries never advance the run clock or appear in timed replay. A local review cannot answer a pending operator request, send a prompt or change the execution order.
+- Reviews use local storage for this browser profile, dashboard origin, engagement and run. A different port or profile has separate storage. Clearing site data removes reviews. They are editable through browser storage and do not form a tamper-proof audit log. Avoid entering credentials or sensitive text. Redaction only covers recognized patterns.
+
+### Moving between turns
+
+Use **Previous turn** and **Next turn** in Trace Inspector to follow one identified agent across assignments. The separate event arrows step through individual records. Expand the events between turns to see what else happened. When UTC is missing, the Inspector keeps undated responses in transcript order, separate from dated records. **Back to Tasks** restores the selected task and its in-memory draft. In the Trace tab, expand a worker’s model row to navigate within the filtered transcript.
+
 ## Reading the evidence
 
 - **Run diagnostics** links each count to a filtered list. A decision with no accepted actions can have zero proposals, rejected proposals or missing records. Inspect the cycle before assigning a cause. Skipped ticks, invalid replies and errors are separate from decisions.

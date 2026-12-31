@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import type { PentestTraceEntry } from "../src/shared/pentest";
 import type { LiveRecord } from "../web/src/pages/pentests/live-records";
+import { traceTurnLinks } from "../web/src/pages/pentests/trace-turns";
 import { TraceInspector } from "../web/src/pages/pentests/TraceInspector";
 
 const at = Date.parse("2026-12-30T14:32:58.000Z");
@@ -15,6 +17,68 @@ function render(row: LiveRecord, previous: LiveRecord[] = [], partial = false) {
     rows: [...previous, row], activeId: row.id, onSelect: noop, onClose: noop, onGraph: noop, partial,
   }));
 }
+
+test("Trace links exact workers in filtered transcript order, including turns beyond the first page", () => {
+  const model: PentestTraceEntry = { t: 0, stage: "testing", kind: "model", worker: "w1", title: "Check sources" };
+  const entries: PentestTraceEntry[] = [
+    model,
+    { ...model, kind: "command" },
+    { ...model, worker: undefined },
+    { ...model, worker: "worker" },
+    { ...model, worker: "w01" },
+    ...Array.from({ length: 200 }, () => ({ ...model, worker: "w2" })),
+    { ...model, title: "Other step" },
+    { ...model, t: 1 },
+  ];
+  const all = traceTurnLinks(entries);
+  expect(all.get(0)?.next).toBe(205);
+  expect(all.get(205)).toEqual({ previous: 0, next: 206 });
+  expect(all.has(1) || all.has(2) || all.has(3)).toBeFalse();
+  expect(all.get(4)?.previous).toBeUndefined();
+  const filtered = traceTurnLinks(entries.filter(entry => entry.title === model.title));
+  expect(filtered.get(0)?.next).toBe(205);
+  expect(filtered.get(205)?.previous).toBe(0);
+  expect(filtered.get(205)?.next).toBeUndefined();
+});
+
+test("the inspector separates event arrows from agent turns and discloses intervening events by title", () => {
+  const html = render(record, [
+    { ...record, id: "evt-01", turn: 2, at: at - 2000 },
+    { ...record, id: "evt-02", kind: "review", agent: "Operator", origin: "local-review",
+      title: "Review sources", message: "Unselected private note", at: at - 1000 },
+  ]);
+  for (const text of ["Previous event", "Next event", "Previous turn by Worker 02", "Next turn by Worker 02",
+    "Turn 02 · evt-01", "1 event since the previous turn by Worker 02", "Local review · Review sources"]) {
+    expect(html).toContain(text);
+  }
+  expect(html).not.toContain("Unselected private note");
+});
+
+test("legacy transcript navigation explains order and never invents a model turn number", () => {
+  const row = { ...record, kind: "model", at: 0, undated: true, turn: undefined, origin: "transcript" as const, agentId: "w2" };
+  const html = render(row, [{ ...row, id: "trace-2" }]);
+  expect(html).toContain("Unnumbered turn");
+  expect(html).toContain("Transcript order only. UTC time unavailable.");
+  expect(html).toContain("Previous turn by Worker 02");
+  expect(html).not.toContain("View graph at");
+  expect(html).not.toContain("Turn 00");
+  const anonymous = render({ ...row, agent: "Assistant", agentId: undefined });
+  expect(anonymous).toContain("Same-agent turns unavailable");
+  expect(anonymous).not.toContain("Previous turn by Assistant");
+});
+
+test("local review details and the return to Tasks are distinct from execution and delivery evidence", () => {
+  const row: LiveRecord = {
+    id: "r1", title: "Note · Intent 1", agent: "Operator", kind: "review", origin: "local-review", at,
+    message: "Note <b>text</b> " + "a".repeat(2000) + " END", reason: "Task · Intent 1\nReview scope · Task", calls: [],
+  };
+  const html = renderToStaticMarkup(createElement(TraceInspector, {
+    rows: [row], activeId: row.id, onSelect: noop, onClose: noop, onGraph: noop, partial: true, backLabel: "Back to Tasks",
+  }));
+  for (const text of ["Back to Tasks", "Local review", "Note &lt;b&gt;text&lt;/b&gt;", " END", "Review context",
+    "Review scope · Task", "It was not sent to the agents."]) expect(html).toContain(text);
+  for (const text of ["Your guidance", "View graph at", "Partial run record", "Included in input"]) expect(html).not.toContain(text);
+});
 
 test("trace shows the selected event in full, with inert text and previous records confined to the index", () => {
   const message = "A".repeat(21_000) + "END-MESSAGE";

@@ -4,13 +4,88 @@ import { renderToStaticMarkup } from "react-dom/server";
 import LivePage from "../web/src/pages/pentests/LivePage";
 import { buildLiveSnapshot } from "../src/harnesses/pentest/live-audit";
 import type { PentestRun } from "../src/shared/pentest";
-import { frameAt, liveSnapshot, pendingReviews } from "../web/src/pages/pentests/live-records";
+import { frameAt, liveSnapshot, pendingReviews, turnNavigation, type LiveRecord } from "../web/src/pages/pentests/live-records";
 import { liveNeighborhood } from "../web/src/pages/pentests/live-graph";
 
 const start = Date.parse("2026-12-30T14:00:00Z");
 const at = (seconds: number) => new Date(start + seconds * 1000).toISOString();
 const run: PentestRun = { id: "r", engagementId: "p", startedAt: at(0), phase: "Testing", model: "test", state: "running", findings: 0 };
 const log = (records: unknown[]) => records.map(r => JSON.stringify(r)).join("\n");
+
+test("turns follow the recorded agent across assignments without conflating aliases or tool events", () => {
+  const model = { event: "model_response", worker: "w1", intent: "intent:1", turn: 1 };
+  const data = buildLiveSnapshot(run, false, {
+    events: [{ at: at(3), event: "soundwave_chat", id: "n", role: "operator", text: "Check both tables" }],
+    transcript: log([
+      { ...model, at: at(1), tool_calls: [{ name: "compare", call_id: "m" }] },
+      { event: "tool_started", worker: "w1", at: at(2), tool: "compare", call_id: "m" },
+      { ...model, at: at(4), worker: "w01" },
+      { ...model, at: at(5), worker: "w2" },
+      { ...model, at: at(6), intent: "intent:2" },
+      { ...model, at: at(7), intent: "intent:2", turn: 2 },
+    ]),
+  }, t => t);
+  const full = liveSnapshot(data);
+  const steps = turnNavigation(full.rows, "trace-4")!;
+  expect(steps.previous?.id).toBe("trace-0");
+  expect(steps.next?.id).toBe("trace-5");
+  expect(steps.between.map(item => item.id)).toEqual(["trace-1", "event-0", "trace-2", "trace-3"]);
+  expect(turnNavigation(full.rows, "trace-1")?.parent?.id).toBe("trace-0");
+  expect(turnNavigation(full.rows, "trace-2")?.next).toBeUndefined();
+  expect(turnNavigation(full.rows, "event-0")).toBeUndefined();
+  expect(turnNavigation(frameAt(full, start + 6000).rows, "trace-4")?.next).toBeUndefined();
+});
+
+test("unnumbered legacy models follow transcript order only, without a fabricated clock or inferred identity", () => {
+  const model = { event: "model_response", worker: "w2" };
+  const { rows } = liveSnapshot(buildLiveSnapshot(run, false, {
+    events: [{ event: "operator_check_needed", at: "", check_id: "1", requested_by: "w2" }],
+    transcript: log([
+      { ...model, elapsed_seconds: 7 },
+      { ...model, worker: "w3" },
+      { ...model, worker: undefined },
+      { ...model, elapsed_seconds: 1 },
+      { ...model, at: at(3), turn: 1 },
+    ]),
+  }, t => t));
+  const steps = turnNavigation(rows, "trace-3")!;
+  expect(steps.transcriptOrder).toBeTrue();
+  expect(steps.previous?.id).toBe("trace-0");
+  expect(steps.previous?.turn).toBeUndefined();
+  expect(steps.between.map(item => item.id)).toEqual(["trace-1", "trace-2"]);
+  expect(steps.next).toBeUndefined();
+  expect(turnNavigation(rows, "trace-0")?.next?.id).toBe("trace-3");
+  expect(turnNavigation(rows, "trace-2")).toBeUndefined();
+  expect(turnNavigation(rows, "event-0")).toBeUndefined();
+  expect(turnNavigation(rows, "trace-4")?.previous).toBeUndefined();
+});
+
+test("local reviews are absent from replay even when their timestamp precedes the cursor", () => {
+  const review: LiveRecord = {
+    id: "review-1", kind: "review", agent: "Operator", origin: "local-review", at: start, title: "Note", calls: [],
+  };
+  const snapshot = { rows: [review, { ...review, origin: undefined, id: "event-1" }], graph: [], end: start, partial: false };
+  expect(frameAt(snapshot).rows).toHaveLength(2);
+  expect(frameAt(snapshot, start + 500).rows.map(item => item.id)).toEqual(["event-1"]);
+});
+
+test("the graph trace distinguishes recorded priority zero from a missing priority", () => {
+  const data = buildLiveSnapshot(run, false, { events: [
+    { at: at(1), event: "graph", op: "node", id: "intent:1", kind: "intent", data: { priority: 0, reason: "Check sources" } },
+    { at: at(2), event: "graph", op: "update", id: "intent:1", data: { status: "closed" } },
+    { at: at(3), event: "graph", op: "node", id: "hypothesis:1", kind: "hypothesis", data: { status: "falsified",
+      close_reason: "Different sources", reopen_reason: "Older reason" } },
+    { at: at(4), event: "graph", op: "update", id: "hypothesis:1", data: { status: "open",
+      close_reason: "Different sources", reopen_reason: "New edition" } },
+    { at: at(5), event: "graph", op: "update", id: "hypothesis:1", data: { status: "open", close_reason: "Old reason" } },
+  ] }, t => t);
+  const { rows } = liveSnapshot(data);
+  expect(rows[0]).toMatchObject({ observed: "Recorded priority P0", reason: "Check sources" });
+  expect(rows[1]?.observed).toBe("closed");
+  expect(rows[2]?.reason).toBe("Different sources");
+  expect(rows[3]?.reason).toBe("New edition");
+  expect(rows[4]?.reason).toBeUndefined();
+});
 
 test("the same UTC cursor drives the selected graph, model turns, calls and results", () => {
   const text = "first\n" + "αβ".repeat(12000) + "\nlast";

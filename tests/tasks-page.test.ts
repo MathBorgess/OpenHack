@@ -1,0 +1,71 @@
+import { expect, test } from "bun:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { buildLiveSnapshot } from "../src/harnesses/pentest/live-audit";
+import type { PentestLiveResponse, PentestRun } from "../src/shared/pentest";
+import TasksPage from "../web/src/pages/pentests/TasksPage";
+import { liveSnapshot } from "../web/src/pages/pentests/live-records";
+import { buildTaskAudit } from "../web/src/pages/pentests/task-audit";
+import { matchesTask, relatedReviews, reviewQueue } from "../web/src/pages/pentests/task-queue";
+import type { TaskReview } from "../web/src/pages/pentests/task-reviews";
+
+const at = "2026-12-30T12:30:00Z";
+const run: PentestRun = { id: "run", engagementId: "eng", state: "running", startedAt: at, phase: "Review", findings: 0, model: "example" };
+const node = (kind: string, id: string, label: string, data: object) => ({ at, event: "graph", op: "node", kind, id, label, data });
+const fixture = () => buildLiveSnapshot(run, false, {
+  events: [
+    node("intent", "intent:1", "Check editions", { worker: "w2", status: "claimed", priority: 8, hypothesis_id: "hypothesis:1" }),
+    node("hypothesis", "hypothesis:1", "Independent groups", { status: "falsified", evidence_ids: ["fact:1"] }),
+    node("fact", "fact:1", "Second edition", {}),
+    node("intent", "intent:2", "Read errata", { status: "open", priority: 4 }),
+    node("intent", "intent:3", "Review sample", { worker: "w2", status: "clean" }),
+    { at, event: "operator_check_needed", requested_by: "w2", check_id: "check", question: "Which edition is current?" },
+  ],
+  transcript: JSON.stringify({ event: "model_response", at, worker: "w2", output_text: "Unlinked response" }),
+}, t => t);
+
+const render = (data: PentestLiveResponse, live = true, stale = false) =>
+  renderToStaticMarkup(createElement(TasksPage, { data, live, stale, overviewHref: "#/overview" }));
+
+test("Tasks exposes the selected task, separate agent trace, hypotheses, review and source gaps", () => {
+  const data = fixture();
+  const html = render(data);
+  for (const text of ["Review queue", "P8", "Recorded", "Check editions", "Worker 02", "Agent turns across tasks",
+    "Independent groups", "discarded", "Review needed", "Which edition is current?", "Selected task", "Only in this browser",
+    "Open Trace Inspector"]) expect(html).toContain(text);
+  expect(html).not.toContain("Unlinked response");
+  expect(html).not.toMatch(/(?:task|hypothesis)-[0-9a-f]{64}/);
+  expect(render(data, false)).not.toContain("Review needed");
+  expect(render(data, true, true)).toContain("Out of date");
+  const empty = buildLiveSnapshot(run, false, { events: [] }, t => t);
+  expect(render(empty)).toContain("Waiting for a task");
+  expect(render(empty, false)).toContain("No tasks were recorded");
+  expect(render(empty)).not.toContain("Save review");
+});
+
+test("annotations apply by scope and review ordering leaves the recorded priorities unchanged", () => {
+  const data = fixture();
+  const tasks = buildTaskAudit(data, liveSnapshot(data).rows);
+  const [first, second, third] = tasks;
+  const draft: TaskReview = {
+    taskKey: first!.storageKey!, taskTitle: first!.title, id: "a", at: 1, text: "Compare samples", intent: "Note", scope: "task",
+  };
+  const reviews: TaskReview[] = [
+    draft, { ...draft, id: "b", scope: "run" }, { ...draft, id: "c", agent: "Worker 02", scope: "agent" },
+    { ...draft, id: "d", intent: "Review priority", before: 8, after: 10 },
+    { ...draft, id: "e", intent: "Review priority", before: 10, after: 2 },
+  ];
+  const queue = reviewQueue(tasks, reviews);
+  expect(queue.map(t => t.id)).toEqual([second!.id, first!.id, third!.id]);
+  expect(queue[1]).toMatchObject({ priority: 8, reviewPriority: 2 });
+  expect(tasks[0]?.priority).toBe(8);
+  expect(tasks[0]).not.toHaveProperty("reviewPriority");
+  expect(relatedReviews(first!, reviews)).toHaveLength(5);
+  expect(relatedReviews(second!, reviews).map(r => r.id)).toEqual(["b"]);
+  expect(relatedReviews(third!, reviews).map(r => r.id)).toEqual(["b", "c"]);
+  const reviewed = new Set([first!.storageKey!]);
+  expect(matchesTask(first!, "Open", "independent", reviewed)).toBe(true);
+  expect(matchesTask(first!, "Reviewed", "WORKER 02", reviewed)).toBe(true);
+  expect(matchesTask(second!, "Reviewed", "", reviewed)).toBe(false);
+  expect(matchesTask(third!, "Closed", "sample", reviewed)).toBe(true);
+});
