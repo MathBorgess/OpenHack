@@ -45,3 +45,59 @@ limpeza: "desfeito, segundo o testador", "pendente" ou "desconhecido", nunca "ve
 - **Campos de conformidade no formulário:** objetivos e conformidade vêm só das notas existentes.
 - **Pausa automática por família de tarefas:** os sensores continuam só aconselhando.
 - **`memory_search` e modos de fidelidade:** só entram se a redução de contexto da Fase 5 não bastar.
+
+## 3. Pronto, mas desligado: prioridade em camadas
+
+O motor calcula a ordem nova e a grava em `priority_shadow`. Tasks a mostra como comparação. Quem escolhe a tarefa continua sendo a
+ordem atual.
+
+**Por que não foi ativada:** o critério do plano não foi atendido. No replay de 6 journals locais (542 escolhas), estas foram
+as mudanças de posição das 15 tarefas ligadas a achados confirmados:
+
+| Regra | Sobem | Ficam iguais | Descem |
+|---|---|---|---|
+| Camadas e pontuação | 2 | 9 | 4 |
+| Só as camadas | 0 | 15 | 0 |
+
+Esses journals são anteriores à fusão de tarefas e às ameaças, então também não provam que a ordem nova é pior.
+
+**Antes de ativar:**
+- Repetir `engine/scripts/compare_ranking.py` com runs feitas depois da Fase 2.
+- Decidir o que vale a prioridade do operador abaixo de P10. Hoje só o P10 fica acima da pontuação: uma tarefa que o operador pôs
+  em P8 pode ser ultrapassada por outra que esperou mais.
+
+## 4. Critérios que dependem de runs reais
+
+Nada aqui foi medido em alvo de laboratório. Os testes usam modelo e sandbox falsos.
+
+| Critério do plano | Situação |
+|---|---|
+| Fase 2: recusas por duplicata caem 80% | Não medido |
+| Fase 3: ameaças ligadas a tarefas sem alta relevante de tokens nem perda de achados | Não medido |
+| Fase 4: tarefas com achado confirmado sobem ou mantêm a posição | Não atendido no replay antigo; falta repetir |
+| Fase 5: 25% menos tokens fora do cache por achado confirmado | Não medido |
+
+Medição offline da Fase 5, em caracteres e com os mesmos dados antes e depois. É anterior às correções da revisão, que
+acrescentam um pouco de texto a alguns passos:
+
+| | Antes | Depois | Mudança |
+|---|---|---|---|
+| Worker, texto novo por turno | 3.053 | 2.610 | -14,5% |
+| Planner, fora do cache por passo | 9.750 | 7.121 | -27% |
+| Planner, total por passo | 11.979 | 16.845 | +41% |
+
+O ganho do Planner só existe com o cache do provedor funcionando. Sem ele, cada passo custa mais do que antes.
+
+**O que falta para medir:** escolher o alvo de laboratório, aprovar o orçamento e fazer pelo menos 3 runs por lado.
+
+## 5. Limites conhecidos do que foi entregue
+
+- **`identity_diff` saiu do worker de autorização.** Um teste limita a lista de ferramentas dele a 20, e `task_enqueue` ocupou a
+  vaga. `http_diff` continua lá. Para voltar, é preciso aumentar o limite ou tirar outra ferramenta.
+- **`sqli_scan` não vira fraqueza ligada a uma ameaça:** o resultado dele não fica no grafo. Nuclei e Dalfox funcionam.
+- **Objetivos e conformidade** saem de padrões fixos em português e inglês. Um texto fora do padrão aparece como "Not
+  recorded".
+- **Reteste em HTTPS:** o proxy não vê o status da resposta, então vale o que o script imprime. Um script que esconde a falha
+  de login e imprime 2xx no controle ainda pode ser lido como corrigido.
+- **Novo ramo a partir de uma tarefa** só funciona em run ativa, parada ou pausada, não em run terminada.
+- **Depois de um Resume,** a cobertura descreve só a última parte da run. A aba Plan avisa.
