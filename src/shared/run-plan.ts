@@ -112,6 +112,34 @@ export interface PlanTreeNode {
 }
 export interface PlanTree { goal?: string; nodes: PlanTreeNode[]; total: number; capec: string[]; attack: string[] }
 
+/** The parts of a layered score, as the engine names them. */
+export const PRIORITY_PARTS = ["base", "evidence", "corroboration", "pasta", "failures", "age"] as const;
+/** The last time the engine compared a layered order with the order in use. The layered one chose no task. */
+export interface TaskRank {
+  at: string;
+  /** 1 operator, 2 proof of a finding, 3 score. */
+  layer?: 1 | 2 | 3;
+  score?: number;
+  parts: Partial<Record<(typeof PRIORITY_PARTS)[number], number>>;
+  /** Which order picked this task. Absent when one of the two picks was not recorded. */
+  pick?: { now: boolean; layers: boolean; /** What the other order picked. */ other?: string };
+}
+type TreeStep = Pick<PlanTreeNode, "text" | "type" | "state">;
+/** The way from the top of an attack tree down to one task. */
+export interface LiveBranch { threat?: { key: string; text: string }; goal?: string; path: TreeStep[]; /** Preconditions on the way. */ needs: TreeStep[] }
+/** What Tasks shows beside the work itself. Each part is absent when the run did not record it. */
+export interface LiveTaskPlan {
+  rank?: TaskRank;
+  /** The threats the task names. Empty for one that is not in the recorded model. */
+  threats?: PlanList<{ key?: string; text?: string }>;
+  branches?: PlanList<LiveBranch>;
+  capec?: string[];
+  attack?: string[];
+  /** Added by a worker, not by the planner. */
+  origin?: { worker?: string; parent?: string; depth?: number };
+}
+export interface LiveTaskPlans { byId: Record<string, LiveTaskPlan>; /** Choices where both orders were recorded, and those where they agreed. */ compared: number; same: number }
+
 /** Something the run changed on the target. */
 export interface PlanChange {
   at: string;
@@ -305,6 +333,8 @@ export interface PentestRunPlan {
   fixes: PlanList<PlanFix>;
   /** Absent when the run recorded no change on the target, which does not mean that there was none. */
   changes?: PlanList<PlanChange>;
+  /** The layered order that the engine compared with the one in use. Absent when it was not recorded. */
+  ranking?: { compared: number; same: number; tasks: PlanList<Omit<TaskRank, "pick"> & { task: PlanTask }> };
   /** Retests of issues that are not among this run's findings. */
   earlier?: PlanList<PlanRetest & { issue?: string }>;
   /** What this run could not see or did not try. Absent in a preview. */

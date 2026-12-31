@@ -232,3 +232,19 @@ test("the file follows the seven stages of PASTA, and holds the impact, the orde
   const empty = planMarkdown(buildRunPlan(sources("text", { events: undefined, report: undefined })));
   for (const text of ["## 11. Attack trees\n\nNot recorded.", "## 16. Residual risk", "The two groups below still apply.", "The run ended without a report"]) expect(empty).toContain(text);
 });
+
+test("the file keeps the layered order apart as a comparison, and names what a tree still needs", () => {
+  const events = (hostile: string) => [
+    { event: "graph", op: "node", kind: "intent", id: "intent:1", label: `Read orders ${hostile}`, data: { status: "open" } },
+    { event: "priority_shadow", at, claimed: "intent:1", shadow: "intent:1", rows: [{ intent: "intent:1", layer: 3, score: 7.5, parts: { base: 5, age: 2.5 } }, { intent: "intent:gone", layer: 1 }] },
+    { event: "threat_model", at, revision: 1, catalogue: 1, total: 1, threats: [{ id: "threat:aaaaaa", rule: "object-read", host: "shop.example.test", route: "/orders" }] },
+    { event: "attack_tree", trees: [{ threat: "threat:aaaaaa", nodes: [{ id: "a", type: "precondition", text: `Session ${hostile}`, state: "missing" }, { id: "b", type: "step", text: `Guess ${hostile}`, state: "falsified" }] }] },
+  ] as never;
+  const file = (hostile: string) => planMarkdown(buildRunPlan(sources("text", { events: events(hostile) })));
+  const chosen = file("text");
+  for (const text of ["### Layered order of the tasks, comparison only", "It does not decide the order of the tasks yet. Both orders picked the same task in 1 of 1 recorded choice.", "| Read orders text | 3, score | 7.5 | Base 5, Waiting time 2.5 |",
+    "**Preconditions missing:** Session text", "**Disproven branch:** Guess text. No evidence against it is linked in the tree."]) expect(chosen).toContain(text);
+  const shape = (hostile: string) => [...render(file(hostile)).matchAll(/<(\/?(?!code|strong)\w+)/g)].map((match) => match[1]).join(" ");
+  for (const hostile of HOSTILE) expect([hostile, shape(hostile) === shape("text")]).toEqual([hostile, true]);
+  expect(planMarkdown(buildRunPlan(sources("text")))).not.toContain("Layered order");
+});
