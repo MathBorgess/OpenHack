@@ -12,6 +12,9 @@ export const liveRelations = new Map(Object.entries({
 export const liveStatuses = new Set(["pending", "claimed", "blocked", "closed", "open", "falsified", "confirmed", "approved",
   "rejected", "candidate", "validated", "clean", "found", "assisted", "expired", "unverified", "complete", "waiting", "superseded"]);
 
+/** Tasks that ended and can be branched. A blocked one is resumed instead. */
+export const branchable = new Set(["clean", "found", "assisted", "superseded"]);
+
 /** What the record had to show before closed or disproven work was tested again. */
 export const reopenKinds = new Map([
   ["credential", "a new credential"], ["actor", "a request from another account type"], ["result", "a different result"],
