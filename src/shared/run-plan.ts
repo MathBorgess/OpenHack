@@ -1,4 +1,4 @@
-import type { PentestPause, PentestReportFinding, RunState } from "./pentest";
+import { PENTEST_WORKERS, type EngagementSettings, type PentestPause, type PentestReportFinding, type RunState } from "./pentest";
 
 /** Who or what a statement rests on. Text a model wrote is always inferred. */
 export type PlanBasis = "observed" | "inferred" | "declared" | "unknown";
@@ -14,14 +14,14 @@ export interface PlanCriterion { result: PlanResult; detail?: string }
 
 export type PlanPhaseId = "pre" | "recon" | "model" | "identify" | "prove" | "impact" | "close";
 /** What each phase is for. This describes the method, not what the run did: only recorded signals decide the results. */
-export const PLAN_PHASES: Record<PlanPhaseId, { name: string; activity: string; entry: string; exit: string }> = {
-  pre: { name: "Pre-engagement", activity: "Agree on the scope, the rules and who authorized the test.", entry: "A saved pentest", exit: "Authorization confirmed and target in scope" },
-  recon: { name: "Autonomous recon", activity: "The engine follows links, reads scripts and tries common paths. The operator does not list endpoints.", entry: "Run started", exit: "Map finished" },
-  model: { name: "Threat model", activity: "List what could go wrong at each trust boundary.", entry: "First route found", exit: "Threats listed" },
-  identify: { name: "Identification", activity: "Test one idea at a time, per route and role.", entry: "A known route", exit: "A verdict with evidence for every task" },
-  prove: { name: "Proof", activity: "Check each candidate again, then run a proof and its control.", entry: "A candidate", exit: "Each candidate confirmed, not proven or rejected" },
-  impact: { name: "Limited impact", activity: "Show the least that proves the impact. No persistence.", entry: "A confirmed finding", exit: "A verdict with evidence for every impact task" },
-  close: { name: "Close-out", activity: "Report, fixes, retest and cleanup.", entry: "Testing ended", exit: "Every item resolved" },
+export const PLAN_PHASES: Record<PlanPhaseId, { name: string; activity: string; technique: string; entry: string; exit: string }> = {
+  pre: { name: "Pre-engagement", activity: "Agree on the scope, the rules and who authorized the test.", technique: "Settings saved with the pentest and checked by the engine", entry: "A saved pentest", exit: "Authorization confirmed and target in scope" },
+  recon: { name: "Autonomous recon", activity: "The engine follows links, reads scripts and tries common paths. The operator does not list endpoints.", technique: "Crawling, script reading and wordlists", entry: "Run started", exit: "Map finished" },
+  model: { name: "Threat model", activity: "List what could go wrong at each trust boundary.", technique: "STRIDE at each trust boundary, with one threat catalogue", entry: "First route found", exit: "Threats listed" },
+  identify: { name: "Identification", activity: "Test one idea at a time, per route and role.", technique: "Requests that change one thing, compared with a normal one", entry: "A known route", exit: "A verdict with evidence for every task" },
+  prove: { name: "Proof", activity: "Check each candidate again, then run a proof and its control.", technique: "A separate validation, then the proof beside a control", entry: "A candidate", exit: "Each candidate confirmed, not proven or rejected" },
+  impact: { name: "Limited impact", activity: "Show the least that proves the impact. No persistence.", technique: "The smallest demonstration that the rules allow", entry: "A confirmed finding", exit: "A verdict with evidence for every impact task" },
+  close: { name: "Close-out", activity: "Report, fixes, retest and cleanup.", technique: "Report built from the saved records", entry: "Testing ended", exit: "Every item resolved" },
 };
 
 export type PlanPhaseState = "not_started" | "running" | "pending" | "ended" | "gaps" | "none";
@@ -58,6 +58,8 @@ export interface PlanFinding {
   triage?: "open" | "resolved" | "dismissed";
   triagedAt?: string;
   fix?: string;
+  /** `fix` is only the start of the recorded text. */
+  fixCut?: boolean;
 }
 
 export type PlanStride = "S" | "T" | "R" | "I" | "D" | "E";
@@ -138,6 +140,8 @@ export interface PlanThreat {
 /** A finding that no threat stood for. */
 export interface PlanUnanticipated { finding: PlanFindingRef; reason: "no_cwe" | "no_rule" | "ambiguous" | "no_threat"; cwe?: string; top10?: string }
 
+export interface PlanStandard { id: string; name?: string; states: Partial<Record<PlanThreatState, number>>; /** Findings that no threat stood for. */ unanticipated: number }
+
 export interface PlanThreatModel {
   /** `reconstructed`: classified afterwards from findings and coverage. It did not guide the tests. */
   source: "recorded" | "reconstructed";
@@ -146,7 +150,12 @@ export interface PlanThreatModel {
   listed?: number;
   untracked?: number;
   unreadable?: number;
-  editions: { wstg: string; top10: string };
+  editions: { wstg: string; top10: string; /** Where the Top 10 names and CWE lists come from, with their licence. */ credit: string };
+  /**
+   * Every threat by standard, including those over the limit of the list. A row says what is listed under it, and a
+   * test's id beside a threat never means that the test was carried out.
+   */
+  standards: { top10: PlanStandard[]; wstg: PlanStandard[]; /** Threats whose CWE OWASP maps to no category. */ unmapped: number };
   flows: PlanList<PlanFlow>;
   boundaries: PlanBoundary[];
   matrix: PlanList<PlanMatrixRow>;
@@ -164,12 +173,14 @@ export type PlanWaiting = "recon_gate" | "batch_gate" | "code" | "check" | "allo
 /** The run read as a pentest plan and its record (GET /api/pentests/<id>/runs/<runId>/plan). Read only and redacted. */
 export interface PentestRunPlan {
   schema: 1;
-  mode: "live" | "finished";
+  /** `preview` is a draft made from the form, before anything runs. */
+  mode: "preview" | "live" | "finished";
   preset?: "baseline" | "artex_full";
   asOf: string;
   /** Some records could not be read, so counts cover only what was. */
   partial: boolean;
   parts: number;
+  overview: { name: PlanFact; target: PlanFact; run?: string; model?: string; startedAt?: string; finishedAt?: string };
   scope: {
     /** False: the rules and the authorization are the pentest's current settings, not this run's record. */
     recorded: boolean;
@@ -180,7 +191,7 @@ export interface PentestRunPlan {
     hostsRecorded: boolean;
     added: PlanHost[];
     refused?: number;
-    /** Lines of the notes that read like an exclusion. The proxy does not enforce them. */
+    /** Lines of the notes that read like an exclusion, found by wording. The proxy does not enforce them. */
     exclusions: string[];
     notes?: string;
     rules: string[];
@@ -204,5 +215,82 @@ export interface PentestRunPlan {
   findings: PlanList<PlanFinding>;
   /** Absent while the run works: these are written when it ends. */
   limits?: PlanFact[];
+  /** Absent until the run has a report. */
+  closeout?: { fixes: PlanFact; retest: PlanFact; cleanup: PlanFact };
   missing: string[];
+}
+
+/** How the New pentest form starts the owner's exclusions. They can take several lines of the notes. */
+export const OUT_OF_SCOPE_LEAD = "The owner says this is out of scope and must not be tested:";
+/** What the form writes after them. */
+const NEXT_IN_FORM = /^(?:Out of scope \(imported|(?:Focus areas|Security concerns|Areas to focus on|Additional context): )/;
+const EXCLUSION = /\b(?:out[- ]of[- ]scope|exclud\w*|exclusions?|(?:do not|don['’]t|never) (?:test|touch|access|scan)|must not|stay away|off[- ]limits|fora d[eo] escopo|não testar|exclu[ií]\w*)/i;
+/** The lines of the notes that read like an exclusion, and the list below a line that opens one. Found by wording, so others may exist. */
+export function planExclusions(notes: string): string[] {
+  let list: "form" | "typed" | undefined;
+  return notes.split("\n").filter(line => {
+    if (NEXT_IN_FORM.test(line) || (list === "typed" && !line.trim())) list = undefined;
+    if (line.startsWith(OUT_OF_SCOPE_LEAD)) list = "form";
+    else if (!list && EXCLUSION.test(line) && line.trimEnd().endsWith(":")) list = "typed";
+    return !!line.trim() && (!!list || EXCLUSION.test(line));
+  });
+}
+
+/** The rules in words. One that was not recorded is left out, never assumed. */
+export function planRules(rules: { destructive?: unknown; scanners?: unknown; rate?: number; minutes?: number; usd?: number; poc?: unknown; invalidTls?: unknown }): string[] {
+  const { destructive, scanners, rate, minutes, usd, poc } = rules;
+  return [
+    ...(typeof destructive === "boolean" ? [destructive ? "Destructive tests allowed" : "Non-destructive"] : []),
+    ...(typeof scanners === "boolean" ? [scanners ? "Scanners on" : "Scanners off"] : []),
+    ...(rate !== undefined ? [`${rate} requests/s`] : []), ...(minutes !== undefined ? [`${Math.round(minutes)} min`] : []), ...(usd !== undefined ? [`$${usd}`] : []),
+    ...(poc === "required" ? ["A finding needs a working proof"] : poc === "attach" ? ["Proofs attached when they work"] : poc === "off" ? ["No proofs"] : []),
+    ...(rules.invalidTls === true ? ["Invalid TLS certificates accepted"] : []),
+  ];
+}
+
+/** What no version records yet, whatever the run did. */
+export const PLAN_NEVER_RECORDED = [
+  "Who confirmed the start and each Resume, and when. The dialog asks every time, but the answer is not saved.",
+  "An emergency contact and a testing window. This version has no field for them.",
+];
+
+/**
+ * The plan as the form describes it, before a run. It reads no record and asks nobody: it holds what was declared, the
+ * method, and nothing else. In particular it never says that the authorization was confirmed.
+ */
+export function previewPlan(input: EngagementSettings, boundaries: Pick<PlanBoundary, "id" | "name" | "invariant">[]): PentestRunPlan {
+  const { rules, budget, credentials } = input;
+  const declared = (text: string): PlanFact => text ? { text, basis: "declared" } : { basis: "unknown" };
+  const none = { items: [], total: 0 };
+  const roles = new Set(credentials.map(item => item.role).filter(Boolean)).size;
+  const workers = input.workers ?? PENTEST_WORKERS;
+  const cognition = input.experiment?.preset === "artex_full";
+  const exists: Partial<Record<PlanBoundaryId, PlanFact>> = {
+    ...(credentials.length ? { authentication: declared(`${credentials.length} test ${credentials.length === 1 ? "account" : "accounts"} declared`) } : {}),
+    ...(roles > 1 ? { privilege: declared(`${roles} different roles declared`) } : {}),
+  };
+  const summaries: Partial<Record<PlanPhaseId, string>> = {
+    identify: workers === 1 ? "One tester" : `${workers} workers${cognition ? ". A planner chooses tasks from what recon finds" : ""}`,
+  };
+  return {
+    schema: 1, mode: "preview", preset: cognition ? "artex_full" : "baseline", asOf: "", partial: false, parts: 1,
+    overview: { name: declared(input.name), target: declared(input.targetUrl) },
+    scope: {
+      recorded: false, authorizedBy: declared(input.authorization.authorizedBy), reference: declared(input.authorization.reference),
+      hosts: { items: input.scope.slice(0, 50), total: input.scope.length }, hostsRecorded: false, added: [],
+      exclusions: planExclusions(rules.notes), ...(rules.notes ? { notes: rules.notes } : {}),
+      rules: planRules({ ...rules, ...budget, rate: rules.maxRequestsPerSecond, invalidTls: rules.acceptInvalidTls, poc: input.poc }),
+      accounts: credentials.map(({ label, role }) => ({ label, role })), source: !!input.sourcePath,
+    },
+    counts: { confirmed: 0, unvalidated: 0, unproven: 0, rejected: 0 },
+    phases: (Object.keys(PLAN_PHASES) as PlanPhaseId[]).map(id => ({
+      id, state: "not_started", summary: declared(summaries[id] ?? ""), entry: { result: "pending" }, exit: { result: "pending" }, facts: [],
+    })),
+    model: {
+      source: "reconstructed", editions: { wstg: "", top10: "", credit: "" }, standards: { top10: [], wstg: [], unmapped: 0 }, flows: none, matrix: none, threats: none, states: {}, unanticipated: none, unplaced: { attempts: 0, tasks: 0 },
+      boundaries: boundaries.map(item => ({ ...item, exists: exists[item.id] ?? { basis: "unknown" }, held: "not_tested", threats: 0, crossed: [] })),
+    },
+    decisions: none, guardrailBlocks: 0, findings: none,
+    missing: [...(credentials.length < 2 ? ["A second test account. Without one, access between two accounts cannot be compared."] : []), ...PLAN_NEVER_RECORDED],
+  };
 }
