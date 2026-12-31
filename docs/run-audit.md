@@ -85,6 +85,22 @@ Open **Pentests → run → Plan** to read a run of either preset as a pentest p
 - The page sends 200 threats, 100 flows and 50 route groups, and shows the totals. It sends more threats only when the other tables link to them. Flows from findings, callbacks and accounts come before plain mapping rows.
 - `PentestThreatModelEvent` in `src/shared/run-plan.ts` is the record that the engine will write when threats guide the tests. The page already reads it when present. It carries no state, so it cannot mark a threat as tested or closed.
 
+### Export
+
+**Export plan** saves one Markdown file, `openhack-plan-<run id>.md`. The browser builds it from the same object that the tab shows, so nothing is sent, written on the server or changed in the run. The engine's own `report.md` stays as it is and remains the place for requests, responses and proofs.
+
+- The sections are: engagement overview, scope in and out, methodology and editions, rules of engagement, authorization, phases and decisions, data flow and trust boundaries, STRIDE threats with their evidence, OWASP coverage, findings, remediation and retest, cleanup, and limits and missing records. Each statement names its basis in words. A file made during a run says that it is a snapshot.
+- **OWASP coverage** counts the listed threats by state for each Top 10 category and each Web Security Testing Guide test that the threat catalogue uses. It counts threats over the page's limit too. It is never a percentage, and an id beside a threat does not mean that the test was carried out.
+- The notes given to the tester stay out unless you tick **Include the notes**. The box starts empty each time. The exclusions come from the notes, so without them the file only says how many lines read like an exclusion.
+- Recorded text is escaped. It cannot become a link, an image, HTML, a heading or another table cell. Addresses, paths and emails appear as code, because many viewers link them even when they are escaped.
+- Review the file before sharing it. Redaction covers known secrets and recognized patterns only, and a title or a task name can still describe the target.
+
+### Preview before a run
+
+The last step of **New pentest** has a folded **Plan preview**. It is the same page, marked **Draft. Nothing has run.**, built in the browser from your answers and the defaults that the server would use. It shows the scope, the rules, what each phase does and the trust boundaries that your test accounts point to. Data flow stays unknown until recon maps the target.
+
+The preview confirms nothing. The authorization box and the consent dialog are where they were, and both are still required. The preview never shows a username, a password or a header value. On a narrow screen the authorization box takes most of the step, so the preview has little room to scroll.
+
 ## Tasks and human review
 
 Open **Pentests → run → Tasks**. The review queue and its graph use the same sanitized snapshot as Live. The queue starts in descending order of recorded priority. Missing priorities sort last. A task stays selected as its rank changes.
