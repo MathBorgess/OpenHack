@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { buildLiveSnapshot } from "../src/harnesses/pentest/live-audit";
+import { buildLiveSnapshot, reviewKeyOf } from "../src/harnesses/pentest/live-audit";
 import type { PentestLiveResponse, PentestRun } from "../src/shared/pentest";
 import TasksPage from "../web/src/pages/pentests/TasksPage";
 import { liveSnapshot } from "../web/src/pages/pentests/live-records";
@@ -91,4 +91,14 @@ test("a recorded delivery reaches the worker's trace with the review it carried"
   expect(liveSnapshot(live).rows.find(r => r.status === "Delivered")).toMatchObject({
     agent: "Worker 02", intent: "intent:1", guidance: { id, text: "Use the second edition", included: true, cited: false },
   });
+});
+
+test("a link opens its task, and says so when the run has no such task", () => {
+  const data = fixture();
+  const open = (taskKey: string) => renderToStaticMarkup(createElement(TasksPage, { data, live: false, stale: false, overviewHref: "#/overview", taskKey }));
+  expect(render(data)).toContain("<h2>Check editions</h2>");
+  const linked = open(reviewKeyOf("run", "intent", "intent:2"));
+  expect(linked).toContain("<h2>Read errata</h2>");
+  expect(linked).not.toContain("The linked task is not");
+  expect(open("task-gone")).toContain("The linked task is not in this run");
 });

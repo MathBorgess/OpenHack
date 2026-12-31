@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { buildRunPlan, type PlanSources } from "../src/harnesses/pentest/run-plan";
 import type { PentestRun } from "../src/shared/pentest";
 import { PlanPanels } from "../web/src/pages/pentests/PlanPage";
+import { ThreatDetail } from "../web/src/pages/pentests/PlanThreats";
 import { RUN_TABS } from "../web/src/pages/pentests/routes";
 
 const at = "2026-12-30T12:00:00Z";
@@ -51,4 +52,39 @@ test("an empty run never reads as met, and a live one does not read as zero", ()
   const live = html(sources("artex_full", { active: true, events: [] }));
   expect(live).not.toContain("plan-result-met");
   expect(live).toContain("available when the run finishes. This is not a zero result.");
+});
+
+const threatReport = { findings: [{ id: "F001", title: "<b>Order leak</b>", severity: "high", validation: "validated", cwe: "CWE-639", endpoint: "GET https://www.example.test/orders/7", poc: { status: "unproven" } }],
+  unproven: [], rejected: [], coverage: { routes: [{ method: "GET", path: "/search", classes: ["injection"], identities: ["anonymous"] }] } };
+
+test("the threat sections say the model was rebuilt, show every state in words and link to the drawer", () => {
+  for (const preset of ["baseline", "artex_full"] as const) {
+    const input = sources(preset, { events: [], report: threatReport }), page = html(input);
+    for (const text of ["Reconstructed afterwards; it did not guide the tests.", "Data flow and trust boundaries", "Account to another account", "Crossed", "Not established",
+      "Not verifiable from here", "Not anticipated by the model", "It does not mean that there is no risk", "OWASP Top 10 2025", "A route that nobody found has no row here"]) expect(page).toContain(text);
+    const [threat] = buildRunPlan(input).model.threats.items;
+    expect(page).toContain(`#/pentests/p/runs/r/plan/threat/${threat!.key}`);
+    expect(page).toContain("&lt;b&gt;Order leak");
+    expect(page).not.toMatch(/<(?:button|input|form|img|b)\b/);
+    expect(page).not.toMatch(/\b(?:secure|safe|100%|passed|covered)\b/i);
+  }
+  const live = html(sources("artex_full", { active: true, events: [{ at, event: "asset", url: "https://www.example.test/a", path: "/a", status: 200 }] }));
+  expect(live).toContain("an empty cell is not a zero result");
+});
+
+test("the threat detail leaves a step without a record empty and links to the stable places", () => {
+  const plan = buildRunPlan(sources("artex_full", { report: threatReport, events: [
+    { event: "graph", op: "node", kind: "intent", id: "intent:a", label: "Order access", data: { status: "clean", target_cwe: "CWE-89", focus: "GET /search" } }] }));
+  const detail = (index: number) => renderToStaticMarkup(createElement(ThreatDetail, { plan, id: "p", runId: "r", threat: plan.model.threats.items[index]! }));
+  const confirmed = detail(0), tried = detail(1);
+  expect(confirmed).toContain("Incomplete path");
+  expect(confirmed).toContain("No record of: attacker.");
+  expect(confirmed).toMatch(/data-missing="true"><strong>Attacker<\/strong> <span>Not recorded/);
+  expect(confirmed).toContain("#/pentests/p/runs/r/findings/p%3Ar%3AF001");
+  expect(confirmed).toContain("No working proof is recorded");
+  expect(tried).toContain("<strong>Inconclusive</strong>");
+  expect(tried).toContain("Matched by weakness and route");
+  expect(tried).toMatch(/#\/pentests\/p\/runs\/r\/tasks\/task-[0-9a-f]{64}/);
+  expect(tried).toMatch(/#\/pentests\/p\/runs\/r\/trace\/task-[0-9a-f]{64}/);
+  expect(tried).not.toContain("intent:a");
 });

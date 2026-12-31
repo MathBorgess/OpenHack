@@ -58,6 +58,32 @@ Open **Pentests → run → Plan** to read a run of either preset as a pentest p
 - While a run works, the page uses the events in memory and never reads its container. Tools, traffic and coverage appear when the run finishes. After a Resume, some records describe only the first or the last part, and the page says which.
 - Commands, request and response bodies, proof output, query strings, usernames and passwords are not sent to the page. The run's raw error stays in Overview.
 
+### Threats and trust boundaries
+
+**Data flow and trust boundaries** lists who reached what, and seven fixed boundaries. **Threats (STRIDE)** places each threat by route group and letter. Select a threat to read its path from attacker to impact, what speaks against it, what is missing, and links to its finding, its task and its trace. The links use keys that do not change when records arrive.
+
+- No engine version records threats yet. Findings, tasks and coverage are classified afterwards with `threat_catalogue.json`, and the page says **Reconstructed afterwards; it did not guide the tests.** It never predicts a threat. A route group without an attempt has a dash, which does not mean that there is no risk.
+- A boundary answers two questions. It exists when a record shows it, and otherwise reads **Not established**. It held only when a threat on it has **No effect observed**. **Tried, not conclusive** means that there was an attempt without a usable result.
+- A threat's state comes only from the records:
+
+| State | What the records must show |
+|---|---|
+| Confirmed | A validated finding. The page also says whether a proof ran and worked. |
+| Lead | A finding that was not validated or not proven, or a task that reported a candidate. |
+| Being tested | A linked task that is waiting or running, while the run works. |
+| No effect observed | A task's verdict that cites the refused request, both requests saved, two different known accounts, and the first account allowed as the control. Every route tried must have this. |
+| Inconclusive | An attempt with any of those pieces missing. The reason is shown, with how many routes had a result. |
+| Not tested | No recorded attempt. |
+| Excluded by the rules | Denial of service, when the run recorded the non-destructive rule. |
+| Not verifiable from here | Repudiation. It needs the target's own logs. |
+
+- Only the account comparison records enough for **No effect observed**. A closed task or a line in the coverage record is never enough for another kind of threat.
+- Coverage names no host. A row gets a host only when the run had exactly one. An access control attempt is placed only when a second account and an object id show which boundary it tested. The others are counted under **Not placed**.
+- **Not anticipated by the model** lists findings with no CWE, with a CWE that the catalogue has no rule for, or with a CWE that fits both a read and a write. Nothing is forced into a row.
+- A task linked by its weakness and route is marked **Inferred**. Saved requests appear only as ids.
+- The page sends at most 200 threats, 100 flows and 50 route groups, and shows the totals.
+- `PentestThreatModelEvent` in `src/shared/run-plan.ts` is the record that the engine will write when threats guide the tests. The page already reads it when present. It carries no state, so it cannot mark a threat as tested or closed.
+
 ## Tasks and human review
 
 Open **Pentests → run → Tasks**. The review queue and its graph use the same sanitized snapshot as Live. The queue starts in descending order of recorded priority. Missing priorities sort last. A task stays selected as its rank changes.

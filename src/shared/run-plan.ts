@@ -26,7 +26,7 @@ export const PLAN_PHASES: Record<PlanPhaseId, { name: string; activity: string; 
 
 export type PlanPhaseState = "not_started" | "running" | "pending" | "ended" | "gaps" | "none";
 export type PlanTaskState = "waiting" | "running" | "candidate" | "closed" | "blocked" | "stopped" | "replaced" | "interrupted" | "unknown";
-export interface PlanTask { label: string; state: PlanTaskState; worker?: string }
+export interface PlanTask { label: string; state: PlanTaskState; worker?: string; /** The run-scoped key that opens it in Tasks and in Trace. */ key?: string }
 export interface PlanPhase {
   id: PlanPhaseId;
   state: PlanPhaseState;
@@ -58,6 +58,102 @@ export interface PlanFinding {
   triage?: "open" | "resolved" | "dismissed";
   triagedAt?: string;
   fix?: string;
+}
+
+export type PlanStride = "S" | "T" | "R" | "I" | "D" | "E";
+export type PlanBoundaryId = "network" | "authentication" | "ownership" | "privilege" | "browser_origin" | "internal" | "third_party";
+/** Most pressing first: a cell with several threats shows the first of these. */
+export const PLAN_THREAT_STATES = ["confirmed", "lead", "testing", "inconclusive", "not_tested", "no_effect", "excluded", "unverifiable"] as const;
+export type PlanThreatState = (typeof PLAN_THREAT_STATES)[number];
+
+/**
+ * What the engine will write when threats guide the tests (step B3, ARTEX-FULL only). No engine writes it yet, so every
+ * reader treats it as optional. Each event is the whole list at that revision, and the last one counts: events survive
+ * a Resume. A task names the threats it tests in its graph data, as `threat_ids`.
+ *
+ * It carries no state on purpose. The page works the state out from findings, tasks, probes and coverage, so an event
+ * can never declare a threat tested, closed or excluded.
+ */
+export interface PentestThreatModelEvent {
+  event: "threat_model";
+  at: string;
+  /** Grows by one each time the list changes. */
+  revision: number;
+  /** `version` of threat_catalogue.json. */
+  catalogue: number;
+  /** All the threats found, including those over the engine's limit of active ones. */
+  total: number;
+  threats: {
+    /** `threat:` and 6 to 64 hex digits. The same threat keeps its id in every revision and after a Resume. */
+    id: string;
+    /** A rule id of the catalogue. It gives the letter, the boundary, the CWE and the WSTG tests. */
+    rule: string;
+    /** Host, with its port when it is not the default. Absent when it is not known. */
+    host?: string;
+    /** The route or its group, starting with "/" and without a query. */
+    route: string;
+    /** Why it left the model. A retired threat stays in the list. */
+    retired?: string;
+  }[];
+}
+
+/** A route group. A missing part was not recorded. */
+export interface PlanPlace { host?: string; route?: string }
+export type PlanFindingRef = Pick<PlanFinding, "id" | "key" | "title" | "status" | "proven">;
+export interface PlanFlow { from: string; to: string; boundary: PlanBoundaryId; evidence: PlanFact; /** The threat behind it, when a finding is the evidence. */ threat?: string }
+export interface PlanBoundary {
+  id: PlanBoundaryId; name: string; invariant: string;
+  exists: PlanFact;
+  /** A separate question from `exists`: seeing a login page does not show that the login holds. */
+  held: "not_tested" | "inconclusive" | "held" | "crossed" | "mixed";
+  threats: number;
+  crossed: { key: string; text: string }[];
+}
+export interface PlanMatrixRow { place: PlanPlace; cells: Partial<Record<PlanStride, { state: PlanThreatState; threat?: string; /** Other threats in the same cell. */ more: number }>> }
+export interface PlanThreat {
+  /** Stable across refreshes: links use it. */
+  key: string;
+  text: string;
+  place: PlanPlace;
+  stride: PlanStride;
+  boundary: PlanBoundaryId;
+  state: PlanThreatState;
+  /** What the state rests on, or what is missing for a better one. */
+  reason: string;
+  origin: "recorded" | "reconstructed";
+  retired?: string;
+  /** Routes tried, when there are several. */
+  checks?: { conclusive: number; total: number };
+  path: Record<"attacker" | "entry" | "boundary" | "weakness" | "impact", PlanFact>;
+  /** Records that speak against it. */
+  counter: PlanFact[];
+  gaps: string[];
+  cwe: string;
+  wstg: string[];
+  top10?: string;
+  findings: PlanFindingRef[];
+  tasks: (PlanTask & { link: "explicit" | "inferred" })[];
+  probes: string[];
+}
+/** A finding that no threat stood for. */
+export interface PlanUnanticipated { finding: PlanFindingRef; reason: "no_cwe" | "no_rule" | "ambiguous" | "no_threat"; cwe?: string; top10?: string }
+
+export interface PlanThreatModel {
+  /** `reconstructed`: classified afterwards from findings and coverage. It did not guide the tests. */
+  source: "recorded" | "reconstructed";
+  revision?: number;
+  /** Threats the engine found, those over its limit, and entries this version could not read. */
+  listed?: number;
+  untracked?: number;
+  unreadable?: number;
+  editions: { wstg: string; top10: string };
+  flows: PlanList<PlanFlow>;
+  boundaries: PlanBoundary[];
+  matrix: PlanList<PlanMatrixRow>;
+  threats: PlanList<PlanThreat>;
+  unanticipated: PlanList<PlanUnanticipated>;
+  /** Attempts and tasks that fit more than one row, or none. */
+  unplaced: { attempts: number; tasks: number };
 }
 
 export type PlanWaiting = "recon_gate" | "batch_gate" | "code" | "check" | "allowlist" | "usage_limit";
@@ -99,6 +195,7 @@ export interface PentestRunPlan {
   outcome?: { state: RunState; paused?: PentestPause; interrupted: boolean; reason: PlanFact };
   counts: Record<PlanFinding["status"], number>;
   phases: PlanPhase[];
+  model: PlanThreatModel;
   decisions: PlanList<PlanDecision>;
   guardrailBlocks: number;
   findings: PlanList<PlanFinding>;
