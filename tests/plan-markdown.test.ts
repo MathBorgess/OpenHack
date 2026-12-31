@@ -6,8 +6,9 @@ import remarkGfm from "remark-gfm";
 import { buildRunPlan, type PlanSources } from "../src/harnesses/pentest/run-plan";
 import { threatCatalogue } from "../src/harnesses/pentest/threat-catalogue";
 import { engagementInputSchema } from "../src/shared/pentest";
-import { previewPlan } from "../src/shared/run-plan";
-import { md, planMarkdown } from "../web/src/pages/pentests/plan-markdown";
+import { planExclusions, previewPlan } from "../src/shared/run-plan";
+import { engagementFrom } from "../web/src/pages/pentests/NewPentest";
+import { md, mdBlock, planMarkdown } from "../web/src/pages/pentests/plan-markdown";
 import PlanPreview from "../web/src/pages/pentests/PlanPreview";
 
 const at = "2026-12-30T12:00:00Z";
@@ -87,6 +88,58 @@ test("the notes and the exclusions in them stay out unless the person asks for t
   expect(chosen).toContain("`/billing`");
 });
 
+test("every line of the form's out of scope field is an exclusion, and the notes the tester gets stay as they were", () => {
+  const setup = { name: "Shop", targets: [{ address: "https://shop.example.test" }], sourcePath: "", model: null, scoped: true, inScope: "The shop", outScope: "/billing\n\n/admin\npayments.example.test", users: [], headers: [],
+    focus: ["Access control"], notes: ["Refunds", "Orders", "Old stack"], importedOutOfScope: ["cdn.example.test"], cognition: false, maxTurns: "", workers: 4, usd: "", minutes: "" };
+  const { notes } = engagementFrom(setup as never, { authorizedBy: "", reference: "", confirmed: false } as never).rules!;
+  expect(notes).toContain("\nThe owner says this is out of scope and must not be tested: /billing\n\n/admin\npayments.example.test\nOut of scope (imported from Burp;");
+  for (const next of [["cdn.example.test"], undefined]) for (const focus of [["Access control"], []]) for (const from of [0, 1, 2, 3]) {
+    const typed = setup.notes.map((note, index) => index < from ? "" : note);
+    const found = planExclusions(engagementFrom({ ...setup, importedOutOfScope: next, focus, notes: typed } as never, { authorizedBy: "", reference: "" } as never).rules!.notes!);
+    expect(found.slice(0, 3)).toEqual(["The owner says this is out of scope and must not be tested: /billing", "/admin", "payments.example.test"]);
+    expect(found).toHaveLength(next ? 4 : 3);
+  }
+});
+
+test("exclusions are found by wording, never cut, and an empty list is not stated as a fact about the notes", () => {
+  expect(planExclusions("Never touch /a. Don’t test /b.\nStay away from /c\nExclusions:\n- /d\n- /e\n\nCall Ana first")).toEqual(["Never touch /a. Don’t test /b.", "Stay away from /c", "Exclusions:", "- /d", "- /e"]);
+  expect(planExclusions(Array.from({ length: 25 }, (_, i) => `Do not test /p${i}`).join("\n"))).toHaveLength(25);
+  const file = (notes: string, include = false) => planMarkdown(buildRunPlan(sources("text", { setup: { scope: ["shop.example.test"], context: { notes, sourcePath: "" } } })), { notes: include });
+  expect(file("Leave /pay alone")).toContain("No line of the notes matched the wording checked for. The notes may still hold exclusions. The notes given to the tester are not in this file. Ask for them.");
+  expect(file("Leave /pay alone", true)).not.toContain("Ask for them");
+  expect(file("Do not test /pay", true)).toContain("The notes in section 4 may hold other exclusions.");
+  expect(file("Do not test /pay")).toContain("there may be others");
+  expect(file("")).toContain("No notes were recorded, so no other exclusion is known.");
+  expect(file("Leave /pay alone")).not.toContain("No exclusion was found");
+});
+
+test("a suggested fix keeps its steps and code, stays inert, and says when it is cut", () => {
+  const fix = ["1. Load the order.", "2. Compare the owner:", "```python", "if order.owner != user:", "    abort(403)  # see [x](https://evil.test)", "```", "Last step <img src=x>"].join("\n");
+  const plan = (remediation: string) => buildRunPlan(sources("text", { report: { findings: [{ id: "F001", title: "Orders", severity: "high", validation: "validated", remediation }], unproven: [], rejected: [] } }));
+  const file = planMarkdown(plan(fix));
+  expect(file).toContain("```text\nif order.owner != user:\n    abort(403)  # see [x](https://evil.test)\n```");
+  const html = render(mdBlock(fix));
+  expect(html).toContain("<p>1. Load the order.</p>\n<p>2. Compare the owner:</p>");
+  expect(html).not.toMatch(/<(?:a|img|ol)\b/);
+  expect(file).not.toContain("Shortened");
+  const long = `Start. ${"Step detail. ".repeat(110)}FINALSTEP`;
+  expect(planMarkdown(plan(long))).toContain("FINALSTEP");
+  for (const words of [400, 900]) expect(planMarkdown(plan("Step detail. ".repeat(words)))).toContain("**Shortened. The full fix is in the run's own report.**");
+  // No recorded text closes the block early, and none picks its language.
+  for (const hostile of ["````\n```\n[a](https://evil.test)\n````", "```mermaid\nclick A \"https://evil.test\"", "~~~\n```\n<img src=x>\n~~~\n# Heading", "    ```\n    [a](https://evil.test)\n\t<img src=x>", ...HOSTILE, HOSTILE.join("\n")]) {
+    const page = render(mdBlock(hostile));
+    expect([hostile, page.match(/<(?:a|img|h\d|blockquote|del|em|hr|b|ol|ul|table|input)\b|language-(?!text)/g)]).toEqual([hostile, null]);
+  }
+});
+
+test("only a saved mark reads as set by hand", () => {
+  const status = (triage: PlanSources["triage"]) => planMarkdown(buildRunPlan(sources("text", { triage })));
+  expect(status({})).toContain("**Fix status:** Open. Nobody has marked it (Unknown)");
+  expect(status({})).not.toContain("Set by hand");
+  expect(status({ "run:F001": { status: "open", updatedAt: at } })).toContain("**Fix status:** Open, 2026-12-30 12:00 UTC. Set by hand, not by a retest (Declared)");
+  expect(status({ "run:F001": { status: "resolved", updatedAt: at } })).toContain("Marked resolved, 2026-12-30 12:00 UTC. Set by hand, not by a retest (Declared)");
+});
+
 test("an empty, a live and a very large run say what is missing instead of a zero", () => {
   const empty = planMarkdown(buildRunPlan(sources("text", { events: undefined, report: undefined })));
   expect(empty).not.toContain("**Met**");
@@ -127,4 +180,14 @@ test("the preview adds no way around the two confirmations of a launch", async (
   expect(source).toContain("disabled={!canContinue || launching || !authorized}");
   const section = source.slice(source.indexOf("function PlanPreviewSection"), source.indexOf("/** The scope as rows"));
   expect(section).not.toMatch(/request\(|launch\(|setAuthorization|onAuthorization|setAsking/);
+  // Enter on the preview's fold opens it. It does not also advance the form.
+  expect(source.match(/target\?\.closest\("([^"]+)"\)\) return;/)![1]!.split(", ")).toEqual(expect.arrayContaining(["textarea", "button", "a", "select", "summary"]));
+});
+
+test("the export asks for the notes again each time it opens", async () => {
+  const source = await Bun.file("web/src/pages/pentests/PlanExport.tsx").text();
+  expect(source).toContain("useState(false);\n  const [notes, setNotes] = useState(false);");
+  // The only way to open it clears the choice first.
+  expect(source.match(/setOpen\(true\)/g)).toHaveLength(1);
+  expect(source).toContain("setNotes(false); setOpen(true);");
 });

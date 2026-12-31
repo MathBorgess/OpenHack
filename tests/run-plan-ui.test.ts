@@ -5,7 +5,7 @@ import { buildRunPlan, type PlanSources } from "../src/harnesses/pentest/run-pla
 import type { PentestRun } from "../src/shared/pentest";
 import type { PentestRunActivity } from "../src/shared/pentest";
 import { TraceTab } from "../web/src/pages/pentests/PentestRunPage";
-import FlowDiagram, { flowDiagram } from "../web/src/pages/pentests/FlowDiagram";
+import FlowDiagram, { flowDiagram, layout } from "../web/src/pages/pentests/FlowDiagram";
 import { PlanContent, PlanPanels } from "../web/src/pages/pentests/PlanPage";
 import { ThreatDetail, ThreatDrawer, ThreatSheet } from "../web/src/pages/pentests/PlanThreats";
 import { RUN_TABS } from "../web/src/pages/pentests/routes";
@@ -170,6 +170,49 @@ test("the diagram holds the same flows and boundaries as the table, and says wha
     expect(page.includes("4 more hosts")).toBe(hosts === 12);
     expect(page).not.toMatch(/<(?:button|input|form|img)\b|sandbox|proxy/);
   }
+});
+
+test("no two boxes of the diagram overlap", () => {
+  for (const hosts of [1, 8, 12, 40]) {
+    const boxes = layout(manyHosts(hosts), { id: "p", runId: "r" }).nodes.filter((node) => node.type !== "divider");
+    expect(boxes.length).toBeGreaterThan(10);
+    boxes.forEach((a, index) => { for (const b of boxes.slice(index + 1)) {
+      const apart = a.position.x + a.width! <= b.position.x || b.position.x + b.width! <= a.position.x || a.position.y + a.height! <= b.position.y || b.position.y + b.height! <= a.position.y;
+      expect([hosts, a.id, b.id, apart]).toEqual([hosts, a.id, b.id, true]);
+    } });
+  }
+});
+
+test("a diagram made from a cut list says so, and does not state its counts as totals", () => {
+  const draw = (hosts: number) => renderToStaticMarkup(createElement(FlowDiagram, { model: manyHosts(hosts), id: "p", runId: "r" }));
+  const { items, total } = manyHosts(40).flows, cut = draw(40), whole = draw(8);
+  expect(total).toBeGreaterThan(items.length);
+  expect(cut).toContain(`Drawn from ${items.length} of ${total} flows.`);
+  expect(cut).toContain("every count is a minimum");
+  expect(cut).toMatch(/At least \d+ route groups/);
+  expect(cut).toMatch(/At least \d+ more hosts/);
+  expect(cut).not.toContain("lists every flow");
+  expect(whole).toContain("lists every flow");
+  expect(whole).not.toMatch(/At least|Drawn from/);
+});
+
+test("the diagram never drops a confirmed threat in silence", () => {
+  const plan = buildRunPlan(sources("artex_full", { report: threatReport, events: [{ at, event: "asset", url: "https://www.example.test/orders/7", path: "/orders/7", status: 200 }] })), { model } = plan;
+  const draw = (more: Partial<typeof model>) => renderToStaticMarkup(createElement(FlowDiagram, { model: { ...model, ...more }, id: "p", runId: "r" }));
+  const [threat] = model.threats.items, link = `plan/threat/${threat!.key}?view=diagram`;
+  expect(threat!.state).toBe("confirmed");
+  // Retired from the model, but proven all the same.
+  const alone = { boundaries: [] };
+  expect(draw({ ...alone, threats: { items: [{ ...threat!, retired: "Merged" }], total: 1 } })).toContain(link);
+  expect(draw({ ...alone, threats: { items: [{ ...threat!, retired: "Merged", state: "lead" }], total: 1 } })).not.toContain(link);
+  // Without a flow it has no row, so the text says that it exists.
+  expect(draw({})).not.toContain("with no flow drawn here");
+  expect(draw({ threats: { items: [...model.threats.items, { ...threat!, key: "th-cart", place: { host: "www.example.test", route: "/cart" } }], total: 2 } })).toContain("1 confirmed threat is on a route with no flow drawn here: see Threats.");
+  // A boundary that several threats crossed says how many more there are, also in the name of its link.
+  const crossed = [{ key: "a", text: "First" }, { key: "b", text: "Second" }];
+  const page = draw({ boundaries: [{ ...model.boundaries[0]!, held: "crossed", crossed }] });
+  expect(page).toContain('aria-label="Crossed. First and 1 more"');
+  expect(page).toContain('<span class="plan-note"> and 1 more</span>');
 });
 
 test("the table is the default, and the view stays in the links", () => {

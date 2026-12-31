@@ -58,6 +58,8 @@ export interface PlanFinding {
   triage?: "open" | "resolved" | "dismissed";
   triagedAt?: string;
   fix?: string;
+  /** `fix` is only the start of the recorded text. */
+  fixCut?: boolean;
 }
 
 export type PlanStride = "S" | "T" | "R" | "I" | "D" | "E";
@@ -189,7 +191,7 @@ export interface PentestRunPlan {
     hostsRecorded: boolean;
     added: PlanHost[];
     refused?: number;
-    /** Lines of the notes that read like an exclusion. The proxy does not enforce them. */
+    /** Lines of the notes that read like an exclusion, found by wording. The proxy does not enforce them. */
     exclusions: string[];
     notes?: string;
     rules: string[];
@@ -218,9 +220,21 @@ export interface PentestRunPlan {
   missing: string[];
 }
 
-const EXCLUSION = /\b(?:out[- ]of[- ]scope|exclud\w*|exclusions?|do not (?:test|touch|access|scan)|don't (?:test|touch)|must not|off[- ]limits|fora d[eo] escopo|não testar|exclu[ií]\w*)/i;
-/** The lines of the notes that read like an exclusion. */
-export const planExclusions = (notes: string) => notes.split("\n").filter(line => EXCLUSION.test(line)).slice(0, 20);
+/** How the New pentest form starts the owner's exclusions. They can take several lines of the notes. */
+export const OUT_OF_SCOPE_LEAD = "The owner says this is out of scope and must not be tested:";
+/** What the form writes after them. */
+const NEXT_IN_FORM = /^(?:Out of scope \(imported|(?:Focus areas|Security concerns|Areas to focus on|Additional context): )/;
+const EXCLUSION = /\b(?:out[- ]of[- ]scope|exclud\w*|exclusions?|(?:do not|don['’]t|never) (?:test|touch|access|scan)|must not|stay away|off[- ]limits|fora d[eo] escopo|não testar|exclu[ií]\w*)/i;
+/** The lines of the notes that read like an exclusion, and the list below a line that opens one. Found by wording, so others may exist. */
+export function planExclusions(notes: string): string[] {
+  let list: "form" | "typed" | undefined;
+  return notes.split("\n").filter(line => {
+    if (NEXT_IN_FORM.test(line) || (list === "typed" && !line.trim())) list = undefined;
+    if (line.startsWith(OUT_OF_SCOPE_LEAD)) list = "form";
+    else if (!list && EXCLUSION.test(line) && line.trimEnd().endsWith(":")) list = "typed";
+    return !!line.trim() && (!!list || EXCLUSION.test(line));
+  });
+}
 
 /** The rules in words. One that was not recorded is left out, never assumed. */
 export function planRules(rules: { destructive?: unknown; scanners?: unknown; rate?: number; minutes?: number; usd?: number; poc?: unknown; invalidTls?: unknown }): string[] {
